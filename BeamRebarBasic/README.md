@@ -1,11 +1,16 @@
-# BeamRebarBasic — add-in gắn thép cơ bản cho dầm (Revit 2025)
+# BeamRebarBasic — add-in gắn thép dầm theo TCVN 5574:2018 (Revit 2025)
 
-Add-in nhẹ, **1 file DLL ~31 KB**, không phụ thuộc thư viện ngoài (chỉ dùng Revit API + WinForms có sẵn trong .NET).
+Add-in nhẹ, **1 file DLL ~49 KB**, không phụ thuộc thư viện ngoài (chỉ dùng Revit API + WinForms có sẵn trong .NET).
+
+Tính năng chính:
+- **Thép đai chia vùng**: bước dày ở 2 đầu dầm (vùng gối), bước thưa giữa nhịp — tự động giới hạn theo TCVN 5574:2018 (10.3.4.3).
+- **Thép dọc lớp 2, lớp 3** (cả trên và dưới): bố trí thêm lớp phụ, có thể chọn phạm vi **suốt dầm**, **vùng gối 2 đầu** (lớp trên) hoặc **giữa nhịp** (lớp dưới).
+- **Kiểm tra cấu tạo theo TCVN 5574:2018 chương 10**: lớp bảo vệ (Bảng 19), khoảng cách thông thủy tối thiểu (10.3.2), khoảng cách tim tối đa (10.3.3.3), số thanh tối thiểu (10.3.3.4), thép kéo vào gối (10.3.3.5), đường kính đai tối thiểu (10.3.4.2), chống phình thép nén (10.3.4.4), neo tối thiểu (10.3.5.5), thép mặt bên khi h > 700 mm (10.4.13).
 
 ## 1. Cài đặt
 
 ```powershell
-cd "C:\Users\Admin\Documents\Default Project\BeamRebarBasic"
+cd "E:\Rebar_Revit\BeamRebarBasic"
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -25,53 +30,79 @@ Gỡ cài đặt: `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`.
 2. Chọn một hoặc nhiều **dầm bê tông** (Structural Framing) — hoặc bấm nút rồi quét chọn dầm.
 3. Vào tab **Rebar Basic** → nút **Thép dầm**.
 4. Nhập thông số:
-   - Thép dọc lớp trên / lớp dưới: đường kính (chọn từ Rebar Bar Type có trong mô hình) + số thanh.
-   - Thép đai: đường kính + khoảng cách (mm).
-   - Lớp bảo vệ: tự lấy từ Cover Type chung của cấu kiện, hoặc nhập tay.
-   - Xóa thép cũ của add-in khi chạy lại (mặc định bật).
-   - Giảm lag: tắt "unobscured" ở các 3D view khác.
-5. Bấm **Tạo thép**. Kết quả báo số dầm thành công, số bộ thép, thời gian chạy (ms) và cảnh báo (nếu có).
+   - **Thép dọc lớp trên/dưới**: mỗi hướng có lớp 1 (bắt buộc), lớp 2, lớp 3 (số thanh = 0 để tắt). Lớp 2/3 chọn phạm vi: *Suốt dầm* / *Vùng gối (2 đầu)* cho lớp trên, hoặc *Suốt dầm* / *Giữa nhịp* cho lớp dưới.
+   - **Thép đai**: đường kính, bước vùng gối, bước giữa nhịp (0 = tự động lấy giới hạn lớn nhất theo 10.3.4.3), chiều dài vùng gối mỗi đầu (0 = L/4, ≥ 500 mm, ≤ L/3). Tùy chọn bê tông cấp B70–B100 (giới hạn 250/400 mm).
+   - **Lớp bảo vệ**: tự lấy từ Cover Type chung của cấu kiện, hoặc nhập tay; chọn điều kiện làm việc theo Bảng 19 (≥20/25/30/40 mm). Engine luôn đảm bảo cover ≥ đường kính thanh lớn nhất và ≥ 10 mm.
+   - **Tùy chọn**: thép cấu tạo mặt bên khi h > 700 mm, xóa thép cũ của add-in khi chạy lại, tắt "unobscured" ở các 3D view khác.
+5. Bấm **Tạo thép**. Kết quả báo số dầm thành công, số bộ thép (Rebar set), thời gian chạy (ms) và **cảnh báo cấu tạo** (nếu có, kèm số điều khoản TCVN).
 
 Thông số được lưu tại `%APPDATA%\BeamRebarBasic\settings.txt` để lần sau mở lại đúng cấu hình cũ.
 
 ## 3. Add-in tạo ra gì?
 
-Với mỗi dầm: **3 Rebar element (3 bộ thép)**:
+Với mỗi dầm, mỗi nhóm thanh là **1 Rebar element** (layout set của Revit):
 
-| Bộ thép | Tạo bởi | Layout |
+| Bộ thép | Số Rebar set | Layout |
 |---|---|---|
-| Thép dọc lớp trên | 1 thanh thẳng + `SetLayoutAsFixedNumber` | Phân bố đều theo bề rộng dầm, đúng số thanh |
-| Thép dọc lớp dưới | 1 thanh thẳng + `SetLayoutAsFixedNumber` | Phân bố đều theo bề rộng dầm, đúng số thanh |
-| Thép đai | 1 vòng kín chữ nhật (móc 135° nếu mô hình có hook) + `SetLayoutAsMaximumSpacing` | Revit tự tính số đai, bước ≤ khoảng cách nhập |
+| Thép dọc lớp 1 trên / dưới | 2 | 1 thanh thẳng + `SetLayoutAsFixedNumber` phân bố đều theo bề rộng |
+| Thép dọc lớp 2, 3 (nếu bật) | 1–4 | Tương tự; nếu chọn *Vùng gối* → 2 set (đầu trái + đầu phải); nếu *Giữa nhịp* → 1 set |
+| Thép đai chia vùng | 1–3 | Mỗi đoạn bước đều (gối trái – giữa nhịp – gối phải) là 1 set với `SetLayoutAsFixedNumber` |
+| Thép mặt bên (h > 700 mm) | 2 | 1 set mỗi mặt, phân bố theo chiều cao (bước ≤ 400 mm) |
 
-- Tim thép đai cách mặt bê tông `cover + ds/2`; tim thép dọc nằm trong tim đai `+ ds/2 + dl/2`.
-- Thép dọc chạy hết chiều dài bê tông, chừa cover ở 2 đầu.
+Ví dụ dầm thường (1 lớp trên + 1 lớp dưới + đai chia 3 vùng) = **5 Rebar element** thay vì hàng trăm thanh rời.
+
+### Cách tính vị trí
+
+- Tim đai cách mặt bê tông `cover + ds/2`; thanh dọc lớp 1 nằm trong đai, tim cách mặt `cover + ds + dl/2`.
+- Các lớp dọc phía trên xếp từ trên xuống, phía dưới xếp từ dưới lên. Khe hở thông thủy giữa 2 lớp kề nhau: `max(dl; 30 mm)` cho lớp trên, `max(dl; 25 mm)` cho lớp dưới, và `≥ 50 mm` khi lớp thứ 3 trở lên (10.3.2).
+- Thanh lớp 2/3 *Vùng gối* (trên): mỗi đầu dầm 1 đoạn dài `chiều dài vùng gối + 15d (≥ 200 mm)`; *Giữa nhịp* (dưới): thanh phủ đoạn giữa, mỗi đầu kéo quá mốc vùng gối `max(0; chiều dài vùng gối − 15d)`.
+- Thép đai: vùng gối mỗi đầu dài `Lzone`, thanh đầu tiên và cuối cùng sát lớp bảo vệ (cách tim `cover + ds/2`); các thanh giữa nhịp được chia đều sao cho bước ≤ bước giữa nhịp.
 - Hình học lấy từ **solid lớn nhất của dầm** (`GetInstanceGeometry()` đã tính cả join/cut với cột/dầm khác), nên dầm xiên vẫn xử lý đúng theo hệ trục cục bộ U (rộng) – V (cao) – W (trục dầm).
 - Thép do add-in tạo được đánh dấu bằng tham số **Comments = `BeamRebarBasic`**; lần chạy sau sẽ tự xóa thép cũ đó (trong cùng transaction) rồi tạo lại, không sinh trùng.
 
-## 4. Vì sao nhẹ và hạn chế lag khi số lượng thép lớn?
+## 4. Cấu tạo theo TCVN 5574:2018 (chương 10)
 
-1. **Layout set thay vì tạo từng thanh**: 1 dầm = 3 Rebar element dù có 100 đai + 10 thanh dọc. Nếu tạo từng thanh sẽ là ~110 element → giảm hàng chục lần số element, số constraint, dung lượng file và chi phí regenerate.
+| Điều khoản | Nội dung | Cách add-in xử lý |
+|---|---|---|
+| 10.3.1.2 – Bảng 19 | Chiều dày tối thiểu lớp bê tông bảo vệ: 20 / 25 / 30 / 40 mm theo điều kiện làm việc | Chọn điều kiện trong hộp thoại; nếu cover (tự động hoặc nhập tay) nhỏ hơn tối thiểu, bằng đường kính thanh lớn nhất hoặc < 10 mm → **tự tăng** và cảnh báo |
+| 10.3.2 | Khoảng cách thông thủy tối thiểu giữa thanh dọc: lớp dưới 1–2 ≥ max(d; 25 mm); lớp trên 1–2 ≥ max(d; 30 mm); lớp thứ 3 trở lên ≥ max(d; 50 mm) | Dùng để tính vị trí lớp và kiểm tra bề rộng; nếu không đủ chỗ → **giảm số thanh** cho vừa và cảnh báo |
+| 10.3.3.3 | Khoảng cách tối đa giữa trục thanh dọc: 200 mm (h ≤ 150 mm); min(1,5h; 400 mm) (h > 150 mm) | Cảnh báo kèm số thanh tối thiểu nên dùng |
+| 10.3.3.4 | Dầm bề rộng > 150 mm: ≥ 2 thanh chịu kéo | Cảnh báo nếu lớp chỉ có 1 thanh |
+| 10.3.3.5 | Tại gối, thép chịu kéo kéo vào gối ≥ 1/2 diện tích thép trong nhịp và ≥ 2 thanh | Cảnh báo nếu lớp dưới chỉ có lớp 1 chạy suốt mà diện tích < 50% |
+| 10.3.4.2 | Đường kính đai khung buộc chịu uốn ≥ 6 mm (8 mm với B70–B100) và ≥ 0,25 đường kính thép dọc lớn nhất | **Tự nâng** lên Bar Type gần nhất đủ yêu cầu và cảnh báo |
+| 10.3.4.3 | Bước đai: vùng có lực cắt tính toán ≤ min(0,5h0; 300 mm) (250 mm với B70–B100); vùng chỉ bê tông chịu cắt ≤ min(0,75h0; 500 mm) (400 mm với B70–B100) | Tự động lấy giới hạn (làm tròn xuống 10 mm) nếu nhập 0; nếu nhập vượt → **tự giảm** và cảnh báo. `h0 = h − (cover + ds + d_thép_kéo/2)` |
+| 10.3.4.4 | Bước đai chống phình thép dọc chịu nén ≤ min(15d; 500 mm) (400 mm với B70–B100) | Cảnh báo khi vượt |
+| 10.3.4.9 | Đai phải neo chắc ở đầu (móc 135° hoặc hàn) | Dùng Rebar Hook Type gần 135° nhất có trong mô hình |
+| 10.3.5.5 | Chiều dài neo thực tế ≥ 15ds và ≥ 200 mm | Đoạn kéo dài tối thiểu của thanh lớp 2/3 khi cắt thép |
+| 10.4.13 | Dầm cao h > 700 mm: thép dọc cấu tạo mặt bên, bước ≤ 400 mm | Toggle (mặc định bật): tự tạo 1 set mỗi mặt bên |
+
+**Chiều dài vùng đai dày:** TCVN 5574:2018 không quy định cứng chiều dài vùng gối mà phụ thuộc biểu đồ lực cắt. Add-in mặc định lấy `L/4` (không nhỏ hơn 500 mm, không lớn hơn `L/3`) và cho phép người dùng nhập chiều dài vùng gối theo thiết kế; mọi giới hạn bước đai vẫn theo 10.3.4.3.
+
+## 5. Vì sao nhẹ và hạn chế lag khi số lượng thép lớn?
+
+1. **Layout set thay vì tạo từng thanh**: 1 dầm chỉ vài Rebar element (thường 5–8) dù có hàng trăm thanh. Nếu tạo từng thanh sẽ là hàng trăm element → giảm hàng chục lần số element, constraint, dung lượng file và chi phí regenerate.
 2. **Một Transaction cho cả batch**: tất cả dầm được tạo trong một lần, Revit chỉ regenerate **một lần** lúc commit; `Ctrl+Z` hoàn tác cả batch.
-3. **Không gọi `doc.Regenerate()` trong vòng lặp**, không dựng hình/boolean, không quét toàn bộ phần tử mỗi dầm — chỉ 1 lần lọc Bar Type/Shape/Hook/3D view ở đầu.
+3. **Không gọi `doc.Regenerate()` trong vòng lặp**, không boolean, không quét toàn bộ phần tử mỗi dầm — chỉ 1 lần lọc Bar Type/Shape/Hook/3D view ở đầu.
 4. **Tắt cảnh báo tự động** bằng `IFailuresPreprocessor` để không có hộp thoại nào chặn giữa batch.
-5. **Không bật "unobscured" ở các 3D view khác**: thép mới chỉ hiển thị rõ ở view đang mở; các 3D view khác không phải dựng hình toàn bộ thanh thép.
-6. **Một dầm lỗi không kéo đổ cả batch**: lỗi được bắt riêng từng dầm, phần đã tạo dở của dầm đó bị xóa, các dầm còn lại vẫn tiếp tục.
-7. **Không có updater / external event / WPF / data binding**: lúc Revit chạy add-in gần như không tiêu tốn tài nguyên; DLL chỉ ~31 KB, C# biên dịch Release tối ưu.
+5. **Không bật "unobscured" ở các 3D view khác**: thép mới chỉ hiển thị rõ ở view đang mở.
+6. **Một dầm lỗi không kéo đổ cả batch**: lỗi được bắt riêng từng dầm, phần tạo dở bị xóa, các dầm còn lại vẫn tiếp tục.
+7. **Không có updater / external event / WPF / data binding**: lúc Revit chạy add-in gần như không tiêu tốn tài nguyên; DLL chỉ ~49 KB.
 
 Mẹo khi mô hình rất lớn: chia thành từng nhóm dầm (theo tầng/khu vực) để chạy; mỗi lần chạy vẫn chỉ 1 transaction.
 
-## 5. Giới hạn của bản "cơ bản"
+## 6. Giới hạn hiện tại
 
-- Chỉ dầm thẳng dạng `FamilyInstance` thuộc category Structural Framing (bỏ qua dầm cong, dầm in-place, dầm thép/không phải host bê tông hợp lệ — có cảnh báo).
-- Tiết diện chữ nhật theo bao ngoài (dầm L/T sẽ lấy hình chữ nhật bao; chưa tách theo sườn/cánh).
-- 1 lớp thép trên + 1 lớp thép dưới, chưa có thanh bổ sung gối, thép xiên, thép chờ, nối chồng, móc ở đầu thanh dọc.
-- Thép đai 1 loại bước đều suốt dầm (chưa chia vùng dày ở gối như TCVN/ACI).
-- Chưa kiểm tra hàm lượng/khoảng cách theo tiêu chuẩn thiết kế; mục đích là dựng hình thép nhanh và nhẹ.
+- Chỉ dầm thẳng dạng `FamilyInstance` thuộc Structural Framing (bỏ qua dầm cong, dầm in-place, dầm thép — có cảnh báo).
+- Tiết diện chữ nhật theo bao ngoài (dầm L/T sẽ lấy hình chữ nhật bao; chưa tách sườn/cánh).
+- Thép đai 2 nhánh (1 vòng kín); chưa tạo nhánh đai phụ/giằng giữa cho các thanh dọc trung gian (10.3.4.1) — cần bổ sung thủ công khi lớp có nhiều thanh.
+- Thanh lớp 2/3 *Vùng gối* kết thúc tại mép dầm, **chưa tự neo vào cột** (add-in chỉ thao tác trên host dầm) — có cảnh báo.
+- Chưa có móc ở đầu thanh dọc, chưa nối chồng, chưa bẻ góc 45° cho thanh gia cường, chưa tính chiều dài neo đầy đủ theo 10.3.5 (chỉ dùng mức tối thiểu 15ds/200 mm).
+- Chưa kiểm tra hàm lượng thép tối thiểu 0,1% (10.3.3.1) và chưa tính toán nội lực; add-in dựng hình theo thông số người dùng + kiểm tra các giới hạn cấu tạo ở trên.
+- Vùng đai dày mặc định `L/4` chỉ là quy ước kỹ thuật, cần người dùng chỉnh theo biểu đồ lực cắt.
 - Không tự load Bar Type/Shape; nếu mô hình thiếu, add-in báo rõ. Thư viện shape có sẵn tại:
-  `E:\rvt2025\Libraries\English\US\Structural Rebar Shapes` (load các file `M_*.rfa` cần dùng, thường `M_00` cho thanh thẳng và `M_51` cho đai kín chữ nhật).
+  `E:\rvt2025\Libraries\English\US\Structural Rebar Shapes` (thường `M_00` cho thanh thẳng và `M_51` cho đai kín chữ nhật).
 
-## 6. Cấu trúc mã nguồn
+## 7. Cấu trúc mã nguồn
 
 | File | Vai trò |
 |---|---|
@@ -80,13 +111,14 @@ Mẹo khi mô hình rất lớn: chia thành từng nhóm dầm (theo tầng/khu
 | `OptionsForm.cs` | Hộp thoại WinForms nhập thông số |
 | `Options.cs` | `RebarOptions` (lưu/đọc settings), danh mục Bar Type |
 | `BeamGeometry.cs` | Đọc hình học dầm 1 lần → hệ trục cục bộ U/V/W + kích thước B/H/L |
-| `RebarEngine.cs` | Tạo thép: layout set, transaction, xử lý lỗi, dọn thép cũ, tắt unobscured view khác |
+| `Tcvn5574.cs` | Các giới hạn cấu tạo TCVN 5574:2018 chương 10 (cover, khoảng cách, bước đai, đường kính đai, neo) |
+| `RebarEngine.cs` | Tạo thép: lớp dọc 1–3, đai chia vùng, thép mặt bên, layout set, transaction, xử lý lỗi, dọn thép cũ |
 | `install.ps1` / `uninstall.ps1` | Build + copy/gỡ vào thư mục Addins của Revit 2025 |
 
-## 7. Hướng phát triển tiếp (nếu cần)
+## 8. Hướng phát triển tiếp
 
-- Dầm nhiều nhịp: tách theo gối, thêm thanh bổ sung gối, neo vào cột.
-- Thép đai chia vùng (dày đầu dầm, thưa giữa nhịp) bằng nhiều Rebar set hoặc `SetBarIncluded`.
-- Thêm móc cho thép dọc tại gối, nối chồng theo chiều dài neo.
-- Xuất bảng thống kê thép (Rebar Schedule) — chỉ cần dùng đúng loại thanh/shape đã tạo.
-- Tùy chọn xóa thép cũ theo từng dầm thay vì cả batch.
+- Nhánh đai phụ / giằng (crosstie) cho lớp có nhiều thanh (10.3.4.1).
+- Móc 135°/90° và uốn 45° cho thanh gia cường lớp 2/3; tự neo thanh vào cột (thao tác trên host cột).
+- Tính chiều dài neo đầy đủ theo 10.3.5 (Rbond, α1, α2…) và nối chồng theo 10.3.6.
+- Tách dầm nhiều nhịp theo gối, kiểm tra hàm lượng thép tối thiểu 10.3.3.1.
+- Xuất bảng thống kê thép (Rebar Schedule).
