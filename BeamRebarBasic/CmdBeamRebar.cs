@@ -118,6 +118,12 @@ namespace BeamRebarBasic
                 sb.AppendLine("Nhóm dầm thẳng hàng nối thép dọc liên tục: " + res.MergedRuns +
                               " (gồm " + res.MergedBeams + " dầm)");
             }
+            if (res.AnchoredEnds > 0) sb.AppendLine("Đầu run dầm có cột để neo thép dọc vào: " + res.AnchoredEnds);
+            if (res.ColumnsOk > 0)
+            {
+                sb.AppendLine("Cột đã vẽ khung thép sơ bộ (4 thanh góc + đai): " + res.ColumnsOk +
+                              " cột (" + res.ColumnSetsCreated + " bộ thép)");
+            }
             if (res.OldDeleted > 0) sb.AppendLine("Đã xóa thép cũ của add-in: " + res.OldDeleted);
             sb.AppendLine("Thời gian: " + res.ElapsedMs.ToString("0") + " ms");
             if (res.Warnings.Count > 0)

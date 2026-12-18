@@ -15,6 +15,9 @@ namespace BeamRebarBasic
         public int OldDeleted;
         public int MergedRuns;
         public int MergedBeams;
+        public int ColumnsOk;
+        public int ColumnSetsCreated;
+        public int AnchoredEnds;
         public double ElapsedMs;
         public readonly List<string> Warnings = new List<string>();
     }
@@ -44,6 +47,15 @@ namespace BeamRebarBasic
         public double Cover;
     }
 
+    /// <summary>Toạ độ cột tại một đầu run dầm, quy về hệ trục cục bộ (U, W) của run.</summary>
+    internal sealed class EndAnchor
+    {
+        public ColumnSection Col;
+        public bool IsLeft;
+        public double WMin, WMax;   // khoảng chiếu của cột lên trục W của run (toạ độ s cục bộ)
+        public double UMin, UMax;   // khoảng chiếu của cột lên trục U của run
+    }
+
     /// <summary>Nhóm dầm thẳng hàng được nối thép dọc liên tục (1 dầm = 1 nhóm).</summary>
     internal sealed class BeamRun
     {
@@ -52,6 +64,8 @@ namespace BeamRebarBasic
         public double Cover;
         public FamilyInstance Host;
         public string Label;
+        public EndAnchor LeftAnchor;   // cột tại đầu trái (s = -L/2), null nếu không có
+        public EndAnchor RightAnchor;  // cột tại đầu phải (s = +L/2)
 
         public bool Merged
         {
@@ -180,6 +194,11 @@ namespace BeamRebarBasic
             result.MergedRuns = runs.Count(r => r.Merged);
             result.MergedBeams = runs.Where(r => r.Merged).Sum(r => r.Beams.Count);
 
+            // ---------- 3b. Tìm cột bê tông tại 2 đầu mỗi run (đọc hình học 1 lần, chưa sửa model) ----------
+            double maxLongDiaMm = MaxLongDiaMm(opt);
+            BarTypeItem colBarItem = BarTypeCatalog.FindNearest(catalog, maxLongDiaMm > 0 ? maxLongDiaMm : 20.0);
+            List<ColumnSection> columns = CollectColumnAnchors(doc, runs, opt, geomOptions, maxLongDiaMm, result);
+
             // ---------- 4. Một transaction duy nhất cho cả batch ----------
             using (var tx = new Transaction(doc, "Beam Rebar TCVN 5574:2018"))
             {
@@ -195,7 +214,7 @@ namespace BeamRebarBasic
                 {
                     if (opt.ReplaceOld)
                     {
-                        result.OldDeleted = DeleteOld(doc, beams);
+                        result.OldDeleted = DeleteOld(doc, beams, columns);
                     }
 
                     foreach (BeamRun run in runs)
@@ -224,6 +243,12 @@ namespace BeamRebarBasic
                         }
                     }
 
+                    // ---------- 5. Thép cột sơ bộ tại các gối neo (chỉ để thép dầm neo vào) ----------
+                    if (opt.ColumnRebar && columns.Count > 0)
+                    {
+                        CreateColumnCages(doc, runs, colBarItem.Type, stirBar, hook, other3DViews, result);
+                    }
+
                     tx.Commit();
                     committed = true;
                 }
@@ -241,6 +266,8 @@ namespace BeamRebarBasic
                     result.BeamsOk = 0;
                     result.SetsCreated = 0;
                     result.OldDeleted = 0;
+                    result.ColumnsOk = 0;
+                    result.ColumnSetsCreated = 0;
                 }
             }
 
@@ -380,6 +407,328 @@ namespace BeamRebarBasic
                 ? "Dầm " + members[0].Beam.Id
                 : "Nhóm dầm " + string.Join(", ", members.Select(m => m.Beam.Id.ToString()).ToArray());
             return run;
+        }
+
+        // =====================================================================
+        //  Cột bê tông: dò cột tại đầu dầm + vẽ khung thép cột sơ bộ
+        // =====================================================================
+        private static double MaxLongDiaMm(RebarOptions opt)
+        {
+            double m = 0;
+            if (opt.TopCount > 0) m = Math.Max(m, opt.TopDiaMm);
+            if (opt.Top2Count > 0) m = Math.Max(m, opt.Top2DiaMm);
+            if (opt.Top3Count > 0) m = Math.Max(m, opt.Top3DiaMm);
+            if (opt.BotCount > 0) m = Math.Max(m, opt.BotDiaMm);
+            if (opt.Bot2Count > 0) m = Math.Max(m, opt.Bot2DiaMm);
+            if (opt.Bot3Count > 0) m = Math.Max(m, opt.Bot3DiaMm);
+            return m;
+        }
+
+        private static IEnumerable<FamilyInstance> CollectColumnInstances(Document doc)
+        {
+            var seen = new HashSet<ElementId>();
+            BuiltInCategory[] cats = { BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_Columns };
+            foreach (BuiltInCategory cat in cats)
+            {
+                FilteredElementCollector fc = new FilteredElementCollector(doc).OfCategory(cat).OfClass(typeof(FamilyInstance));
+                foreach (Element e in fc)
+                {
+                    var fi = e as FamilyInstance;
+                    if (fi == null || fi.Category == null) continue;
+                    if (seen.Add(fi.Id)) yield return fi;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Lọc nhanh cột gần 2 đầu các run dầm bằng bounding box, đọc hình học cột 1 lần,
+        /// rồi gán LeftAnchor/RightAnchor cho từng run.
+        /// </summary>
+        private static List<ColumnSection> CollectColumnAnchors(Document doc, List<BeamRun> runs, RebarOptions opt,
+            Options geomOptions, double maxLongDiaMm, EngineResult result)
+        {
+            var cols = new List<ColumnSection>();
+            if (runs.Count == 0) return cols;
+
+            var probes = new List<XYZ>(runs.Count * 2);
+            foreach (BeamRun run in runs)
+            {
+                probes.Add(run.Sec.P(0, 0, -run.Sec.L * 0.5));
+                probes.Add(run.Sec.P(0, 0, run.Sec.L * 0.5));
+            }
+            double margin = Mm(500);
+
+            foreach (FamilyInstance fi in CollectColumnInstances(doc))
+            {
+                BoundingBoxXYZ bb;
+                try { bb = fi.get_BoundingBox(null); } catch { continue; }
+                if (bb == null) continue;
+
+                bool near = false;
+                for (int i = 0; i < probes.Count; i++)
+                {
+                    XYZ p = probes[i];
+                    if (p.X >= bb.Min.X - margin && p.X <= bb.Max.X + margin &&
+                        p.Y >= bb.Min.Y - margin && p.Y <= bb.Max.Y + margin &&
+                        p.Z >= bb.Min.Z - Mm(50) && p.Z <= bb.Max.Z + Mm(50))
+                    {
+                        near = true;
+                        break;
+                    }
+                }
+                if (!near) continue;
+
+                ColumnSection col;
+                string err;
+                if (!ColumnGeometryReader.TryRead(fi, geomOptions, out col, out err)) continue;
+
+                double cov = ResolveCover(fi, opt);
+                double covMin = Math.Max(Tcvn5574.MinCover(opt.CoverCondition), Math.Max(Mm(maxLongDiaMm), Mm(10)));
+                col.Cover = Math.Max(cov, covMin);
+                cols.Add(col);
+            }
+
+            if (cols.Count == 0)
+            {
+                foreach (BeamRun run in runs)
+                {
+                    result.Warnings.Add(run.Label + ": không tìm thấy cột bê tông nào gần đầu dầm — thép dọc không neo vào cột.");
+                }
+                return cols;
+            }
+
+            foreach (BeamRun run in runs)
+            {
+                run.LeftAnchor = FindColumnAtEnd(run, cols, true);
+                run.RightAnchor = FindColumnAtEnd(run, cols, false);
+                if (run.LeftAnchor != null) result.AnchoredEnds++;
+                else result.Warnings.Add(run.Label + ": đầu trái không có cột bê tông — thép dọc không neo vào cột.");
+                if (run.RightAnchor != null) result.AnchoredEnds++;
+                else result.Warnings.Add(run.Label + ": đầu phải không có cột bê tông — thép dọc không neo vào cột.");
+            }
+            return cols;
+        }
+
+        private static EndAnchor FindColumnAtEnd(BeamRun run, List<ColumnSection> cols, bool isLeft)
+        {
+            BeamSection sec = run.Sec;
+            double sEnd = isLeft ? -sec.L * 0.5 : sec.L * 0.5;
+
+            double zBeamMin = double.MaxValue, zBeamMax = double.MinValue;
+            for (int iu = -1; iu <= 1; iu += 2)
+            {
+                for (int iv = -1; iv <= 1; iv += 2)
+                {
+                    double z = sec.P(iu * sec.B * 0.5, iv * sec.H * 0.5, sEnd).Z;
+                    if (z < zBeamMin) zBeamMin = z;
+                    if (z > zBeamMax) zBeamMax = z;
+                }
+            }
+
+            double tolZ = Mm(30);
+            EndAnchor best = null;
+            double bestScore = double.MinValue;
+            foreach (ColumnSection col in cols)
+            {
+                // Cao độ cột phải giao với chiều cao dầm tại đầu dầm.
+                if (col.MaxZ < zBeamMin + tolZ || col.MinZ > zBeamMax - tolZ) continue;
+
+                double uMin = double.MaxValue, uMax = double.MinValue;
+                double wMin = double.MaxValue, wMax = double.MinValue;
+                for (int iu = -1; iu <= 1; iu += 2)
+                {
+                    for (int iv = -1; iv <= 1; iv += 2)
+                    {
+                        XYZ p = col.Origin + col.U * (iu * col.B * 0.5) + col.V * (iv * col.H * 0.5);
+                        XYZ d = p - sec.Origin;
+                        double lu = d.DotProduct(sec.U);
+                        double ls = d.DotProduct(sec.W);
+                        if (lu < uMin) uMin = lu;
+                        if (lu > uMax) uMax = lu;
+                        if (ls < wMin) wMin = ls;
+                        if (ls > wMax) wMax = ls;
+                    }
+                }
+
+                double depth = wMax - wMin;
+                if (depth < Mm(80)) continue;
+
+                double tolS = Mm(30);
+                if (isLeft)
+                {
+                    if (!(wMin < sEnd - 1e-4 && wMax >= sEnd - tolS)) continue;
+                }
+                else
+                {
+                    if (!(wMax > sEnd + 1e-4 && wMin <= sEnd + tolS)) continue;
+                }
+
+                double overlapU = Math.Min(uMax, sec.B * 0.5) - Math.Max(uMin, -sec.B * 0.5);
+                if (overlapU < Mm(30)) continue;
+
+                double score = overlapU + ((uMin <= 0 && uMax >= 0) ? Mm(100) : 0) + depth * 0.01;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = new EndAnchor
+                    {
+                        Col = col,
+                        IsLeft = isLeft,
+                        WMin = wMin,
+                        WMax = wMax,
+                        UMin = uMin,
+                        UMax = uMax
+                    };
+                }
+            }
+            return best;
+        }
+
+        private static void CreateColumnCages(Document doc, List<BeamRun> runs, RebarBarType colBar,
+            RebarBarType stirBar, RebarHookType hook, List<View3D> views, EngineResult result)
+        {
+            var used = new Dictionary<ElementId, ColumnSection>();
+            foreach (BeamRun run in runs)
+            {
+                if (run.LeftAnchor != null && !used.ContainsKey(run.LeftAnchor.Col.Column.Id))
+                    used.Add(run.LeftAnchor.Col.Column.Id, run.LeftAnchor.Col);
+                if (run.RightAnchor != null && !used.ContainsKey(run.RightAnchor.Col.Column.Id))
+                    used.Add(run.RightAnchor.Col.Column.Id, run.RightAnchor.Col);
+            }
+
+            foreach (ColumnSection col in used.Values)
+            {
+                var created = new List<ElementId>(8);
+                var cWarn = new List<string>();
+                int sets;
+                try
+                {
+                    if (CreateColumnCage(doc, col, colBar, stirBar, hook, views, created, cWarn, out sets))
+                    {
+                        result.ColumnsOk++;
+                        result.ColumnSetsCreated += sets;
+                        result.Warnings.AddRange(cWarn);
+                    }
+                    else
+                    {
+                        DeleteQuietly(doc, created);
+                        result.Warnings.AddRange(cWarn);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DeleteQuietly(doc, created);
+                    result.Warnings.Add("Cột " + col.Column.Id + ": lỗi tạo thép cột - " + ex.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Khung thép cột sơ bộ: 4 thanh dọc góc chạy suốt chiều cao cột + đai kín bước đều 150 mm.
+        /// Chỉ nhằm minh hoạ gối neo cho thép dầm, không phải tính toán/thiết kế cốt thép cột.
+        /// </summary>
+        private static bool CreateColumnCage(Document doc, ColumnSection col, RebarBarType colBar,
+            RebarBarType stirBar, RebarHookType hook, List<View3D> views, List<ElementId> created,
+            List<string> warnings, out int sets)
+        {
+            sets = 0;
+            string tag = "Cột " + col.Column.Id;
+            try
+            {
+                if (!RebarHostData.IsValidHost(col.Column))
+                {
+                    warnings.Add(tag + ": không phải host bê tông, bỏ qua vẽ thép cột.");
+                    return false;
+                }
+            }
+            catch
+            {
+                warnings.Add(tag + ": không kiểm tra được host, bỏ qua vẽ thép cột.");
+                return false;
+            }
+
+            double db = Diameter(colBar);
+            double ds = Diameter(stirBar);
+            double cover = col.Cover;
+            double insetLoop = cover + ds * 0.5;
+            double u0 = -col.B * 0.5 + insetLoop;
+            double u1 = col.B * 0.5 - insetLoop;
+            double v0 = -col.H * 0.5 + insetLoop;
+            double v1 = col.H * 0.5 - insetLoop;
+            if (u1 - u0 < ds * 0.5 || v1 - v0 < ds * 0.5)
+            {
+                warnings.Add(tag + ": tiết diện quá nhỏ cho thép đai cột, bỏ qua.");
+                return false;
+            }
+
+            double insetBar = cover + ds + db * 0.5;
+            double ub = col.B * 0.5 - insetBar;
+            double vb = col.H * 0.5 - insetBar;
+            double zBot = col.MinZ + insetBar;
+            double zTop = col.MaxZ - insetBar;
+            if (ub <= 0 || vb <= 0 || zTop - zBot < Mm(100))
+            {
+                warnings.Add(tag + ": tiết diện/chiều cao quá nhỏ cho thép dọc cột, bỏ qua.");
+                return false;
+            }
+
+            // 4 thanh thép dọc góc, chạy suốt chiều cao cột.
+            double[,] corners = { { -ub, -vb }, { ub, -vb }, { ub, vb }, { -ub, vb } };
+            for (int i = 0; i < 4; i++)
+            {
+                XYZ p0 = col.P(corners[i, 0], corners[i, 1], zBot);
+                XYZ p1 = col.P(corners[i, 0], corners[i, 1], zTop);
+                var curves = new List<Curve>(1) { Line.CreateBound(p0, p1) };
+                Rebar rb = CreateStandard(doc, col.Column, colBar, col.U, curves);
+                if (rb == null)
+                {
+                    warnings.Add(tag + ": không tạo được thanh thép dọc cột.");
+                    return false;
+                }
+                Mark(rb);
+                created.Add(rb.Id);
+                HideInOtherViews(rb, views);
+                try { rb.GetShapeDrivenAccessor().SetLayoutAsSingle(); } catch { }
+                sets++;
+            }
+
+            // Thép đai cột: đai kín chữ nhật, bước đều 150 mm trên suốt chiều cao cột.
+            double zLoop0 = col.MinZ + insetLoop;
+            double zLoop1 = col.MaxZ - insetLoop;
+            double span = zLoop1 - zLoop0;
+            if (span > Mm(20))
+            {
+                const double maxStirMm = 150.0;
+                double stirMm = Math.Min(maxStirMm, Math.Max(50.0, 15.0 * ToMm(ds)));
+                int count = (int)Math.Ceiling(ToMm(span) / stirMm - 1e-9) + 1;
+                if (count < 2) count = 2;
+                XYZ a = col.P(u0, v0, zLoop0);
+                XYZ b = col.P(u1, v0, zLoop0);
+                XYZ c = col.P(u1, v1, zLoop0);
+                XYZ d = col.P(u0, v1, zLoop0);
+                var loop = new List<Curve>(4)
+                {
+                    Line.CreateBound(a, b),
+                    Line.CreateBound(b, c),
+                    Line.CreateBound(c, d),
+                    Line.CreateBound(d, a)
+                };
+                Rebar stirrup = CreateStirrup(doc, col.Column, stirBar, hook, XYZ.BasisZ, loop);
+                if (stirrup == null)
+                {
+                    warnings.Add(tag + ": không tạo được thép đai cột (vẫn giữ 4 thanh dọc).");
+                }
+                else
+                {
+                    Mark(stirrup);
+                    created.Add(stirrup.Id);
+                    HideInOtherViews(stirrup, views);
+                    RebarShapeDrivenAccessor acc = stirrup.GetShapeDrivenAccessor();
+                    acc.SetLayoutAsFixedNumber(count, span, true, true, true);
+                    sets++;
+                }
+            }
+            return true;
         }
 
         // =====================================================================
@@ -790,20 +1139,66 @@ namespace BeamRebarBasic
                 double lan = Tcvn5574.MinAnchorage(layer.Dia);
                 List<double[]> segs = LongSegments(layer, sA, sB, zoneLen, lan);
 
-                // Bẻ neo 90° ở 2 đầu thanh (hướng vào trong tiết diện: lớp trên bẻ xuống, lớp dưới bẻ lên).
-                double bendLen = 0;
+                // Neo vào cột tại 2 đầu run nếu có cột: kéo thanh tới gần mặt xa của cột
+                // (chừa lớp bảo vệ cột + đai cột + bán kính thanh).
+                EndAnchor ancL = run.LeftAnchor;
+                EndAnchor ancR = run.RightAnchor;
+                double sAext = sA, sBext = sB;
+                bool extendedL = false, extendedR = false;
+                if (ancL != null)
+                {
+                    double target = ancL.WMin + ancL.Col.Cover + ds + layer.Dia * 0.5;
+                    if (target < sA - 1e-6)
+                    {
+                        sAext = target;
+                        extendedL = true;
+                    }
+                    double gap = ancL.WMax - (-sec.L * 0.5);
+                    if (gap < -Mm(2))
+                    {
+                        warnings.Add(tag + ": " + name + " - cột đầu trái cách mặt dầm " + Fmt(ToMm(-gap)) + " mm.");
+                    }
+                    if (u0 < ancL.UMin - Mm(2) || u1 > ancL.UMax + Mm(2))
+                    {
+                        warnings.Add(tag + ": " + name + " - một phần bề rộng thép nằm ngoài tiết diện cột đầu trái; kiểm tra neo.");
+                    }
+                }
+                if (ancR != null)
+                {
+                    double target = ancR.WMax - ancR.Col.Cover - ds - layer.Dia * 0.5;
+                    if (target > sB + 1e-6)
+                    {
+                        sBext = target;
+                        extendedR = true;
+                    }
+                    double gap = sec.L * 0.5 - ancR.WMin;
+                    if (gap < -Mm(2))
+                    {
+                        warnings.Add(tag + ": " + name + " - cột đầu phải cách mặt dầm " + Fmt(ToMm(-gap)) + " mm.");
+                    }
+                    if (u0 < ancR.UMin - Mm(2) || u1 > ancR.UMax + Mm(2))
+                    {
+                        warnings.Add(tag + ": " + name + " - một phần bề rộng thép nằm ngoài tiết diện cột đầu phải; kiểm tra neo.");
+                    }
+                }
+
+                // Bẻ neo 90° ở đầu thanh (hướng vào trong tiết diện: lớp trên bẻ xuống, lớp dưới bẻ lên).
+                double dir = isTop ? -1.0 : 1.0;
+                double beamBend = 0;
                 if (opt.BendAnchorage)
                 {
                     double available = isTop
                         ? pl.Vc - (-sec.H * 0.5 + cover + ds)
                         : (sec.H * 0.5 - cover - ds) - pl.Vc;
-                    bendLen = Math.Min(lan, available);
-                    if (bendLen < Mm(100))
+                    beamBend = Math.Min(lan, available);
+                    if (beamBend < Mm(100))
                     {
-                        bendLen = 0;
+                        beamBend = 0;
                         warnings.Add(tag + ": " + name + " - không đủ chiều cao để bẻ neo 90°, để thanh thẳng.");
                     }
                 }
+                double bendColL = ColBend(ancL, sec, pl.Vc, layer.Dia, ds, isTop, lan, opt);
+                double bendColR = ColBend(ancR, sec, pl.Vc, layer.Dia, ds, isTop, lan, opt);
 
                 bool endZoneBars = layer.Index > 1 && layer.Scope == BarScope.EndZones;
                 if (endZoneBars)
@@ -811,23 +1206,55 @@ namespace BeamRebarBasic
                     warnings.Add(tag + ": " + name + " (vùng gối) kết thúc trong nhịp" +
                                  (opt.BendAnchorage ? " — đã bẻ neo 90°; kiểm tra lại chiều dài neo." : " — kiểm tra chiều dài neo."));
                 }
-                else if (opt.BendAnchorage && bendLen > 0 && bendLen < lan - 1e-6)
+                else if (opt.BendAnchorage && ancL == null && ancR == null && beamBend > 0 && beamBend < lan - 1e-6)
                 {
-                    warnings.Add(tag + ": " + name + " — chiều dài bẻ neo 90° chỉ " + Fmt(ToMm(bendLen)) +
+                    warnings.Add(tag + ": " + name + " — chiều dài bẻ neo 90° chỉ " + Fmt(ToMm(beamBend)) +
                                  " mm < yêu cầu " + Fmt(ToMm(lan)) + " mm (10.3.5.5: ≥ 15d và ≥ 200 mm).");
+                }
+
+                // Kiểm tra chiều dài neo vào cột tại 2 đầu run (10.3.5.5: ≥ 15d và ≥ 200 mm;
+                // cho phép kể cả đoạn bẻ móc 90° trong cột).
+                bool reachesL = layer.Index == 1 || layer.Scope == BarScope.FullSpan || layer.Scope == BarScope.EndZones;
+                bool reachesR = reachesL;
+                if (ancL != null && reachesL)
+                {
+                    double embed = -sec.L * 0.5 - sAext;
+                    double hook = extendedL ? bendColL : 0;
+                    if (embed <= 1e-6 || embed + hook < lan - 1e-6)
+                    {
+                        warnings.Add(tag + ": " + name + " — neo vào cột trái " + Fmt(ToMm(Math.Max(0, embed))) +
+                                     " mm" + (hook > 1e-6 ? " + móc " + Fmt(ToMm(hook)) + " mm" : "") +
+                                     " < yêu cầu " + Fmt(ToMm(lan)) + " mm (10.3.5.5).");
+                    }
+                }
+                if (ancR != null && reachesR)
+                {
+                    double embed = sBext - sec.L * 0.5;
+                    double hook = extendedR ? bendColR : 0;
+                    if (embed <= 1e-6 || embed + hook < lan - 1e-6)
+                    {
+                        warnings.Add(tag + ": " + name + " — neo vào cột phải " + Fmt(ToMm(Math.Max(0, embed))) +
+                                     " mm" + (hook > 1e-6 ? " + móc " + Fmt(ToMm(hook)) + " mm" : "") +
+                                     " < yêu cầu " + Fmt(ToMm(lan)) + " mm (10.3.5.5).");
+                    }
                 }
 
                 foreach (double[] seg in segs)
                 {
-                    double dir = isTop ? -1.0 : 1.0;
-                    List<Curve> curves = BarCurves(sec, u0, pl.Vc, seg[0], seg[1], bendLen, dir);
+                    bool atS = Math.Abs(seg[0] - sA) < 1e-5;
+                    bool atE = Math.Abs(seg[1] - sB) < 1e-5;
+                    double segA = atS && extendedL ? sAext : seg[0];
+                    double segB = atE && extendedR ? sBext : seg[1];
+                    double bendA = atS && extendedL ? bendColL : beamBend;
+                    double bendB = atE && extendedR ? bendColR : beamBend;
+                    if (segB <= segA + 1e-6) continue;
 
-                    // normal = +U: thanh nằm trong mặt phẳng (W, V), hướng phân bố (normal) là +U (bề rộng dầm).
+                    List<Curve> curves = BarCurves(sec, u0, pl.Vc, segA, segB, bendA, bendB, dir);
                     Rebar rb = CreateStandard(doc, run.Host, layer.Bar, sec.U, curves);
-                    if (rb == null && bendLen > 0)
+                    if (rb == null && (bendA > 1e-6 || bendB > 1e-6))
                     {
-                        // Một số mô hình không tạo được shape có 2 móc -> thử thanh thẳng.
-                        curves = BarCurves(sec, u0, pl.Vc, seg[0], seg[1], 0, dir);
+                        // Một số mô hình không tạo được shape có móc -> thử thanh thẳng.
+                        curves = BarCurves(sec, u0, pl.Vc, segA, segB, 0, 0, dir);
                         rb = CreateStandard(doc, run.Host, layer.Bar, sec.U, curves);
                         if (rb != null)
                         {
@@ -859,14 +1286,26 @@ namespace BeamRebarBasic
             return true;
         }
 
+        /// <summary>Chiều dài móc 90° khả dụng bên trong cột (theo phương đứng) cho một thanh dọc dầm.</summary>
+        private static double ColBend(EndAnchor anc, BeamSection sec, double vc, double barDia, double ds,
+            bool isTop, double lan, RebarOptions opt)
+        {
+            if (anc == null || !opt.BendAnchorage) return 0;
+            double z = sec.P(0, vc, 0).Z;
+            double inset = anc.Col.Cover + ds + barDia * 0.5;
+            double room = isTop ? z - (anc.Col.MinZ + inset) : (anc.Col.MaxZ - inset) - z;
+            double len = Math.Min(lan, room);
+            return len >= Mm(100) ? len : 0;
+        }
+
         private static List<Curve> BarCurves(BeamSection sec, double u, double vc, double sA, double sB,
-            double bendLen, double dir)
+            double bendA, double bendB, double dir)
         {
             var pts = new List<XYZ>(4);
-            if (bendLen > 1e-6) pts.Add(sec.P(u, vc + dir * bendLen, sA));
+            if (bendA > 1e-6) pts.Add(sec.P(u, vc + dir * bendA, sA));
             pts.Add(sec.P(u, vc, sA));
             pts.Add(sec.P(u, vc, sB));
-            if (bendLen > 1e-6) pts.Add(sec.P(u, vc + dir * bendLen, sB));
+            if (bendB > 1e-6) pts.Add(sec.P(u, vc + dir * bendB, sB));
 
             var curves = new List<Curve>(pts.Count - 1);
             for (int i = 0; i < pts.Count - 1; i++) curves.Add(Line.CreateBound(pts[i], pts[i + 1]));
@@ -1137,13 +1576,27 @@ namespace BeamRebarBasic
             }
         }
 
-        private static int DeleteOld(Document doc, IList<FamilyInstance> beams)
+        private static int DeleteOld(Document doc, IList<FamilyInstance> beams, List<ColumnSection> columns)
         {
-            var ids = new List<ElementId>();
+            var hosts = new List<Element>();
+            var seenHosts = new HashSet<ElementId>();
             foreach (FamilyInstance beam in beams)
             {
+                if (beam != null && seenHosts.Add(beam.Id)) hosts.Add(beam);
+            }
+            if (columns != null)
+            {
+                foreach (ColumnSection col in columns)
+                {
+                    if (col != null && col.Column != null && seenHosts.Add(col.Column.Id)) hosts.Add(col.Column);
+                }
+            }
+
+            var ids = new List<ElementId>();
+            foreach (Element host in hosts)
+            {
                 RebarHostData hd;
-                try { hd = RebarHostData.GetRebarHostData(beam); } catch { continue; }
+                try { hd = RebarHostData.GetRebarHostData(host); } catch { continue; }
                 if (hd == null) continue;
                 foreach (Rebar r in hd.GetRebarsInHost())
                 {

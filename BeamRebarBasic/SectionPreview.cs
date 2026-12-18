@@ -358,6 +358,7 @@ namespace BeamRebarBasic
 
                 string note = sideDrawn ? "Có thép cấu tạo mặt bên (h > 700)." : "";
                 if (_opt.BendAnchorage) note = (note.Length > 0 ? note + " " : "") + "Bẻ neo 90°.";
+                if (_opt.ColumnRebar) note = (note.Length > 0 ? note + " " : "") + "Neo vào cột.";
                 using (var smallBrush = new SolidBrush(Color.FromArgb(90, 90, 90)))
                 {
                     g.DrawString(note.Length > 0 ? note : "Không bẻ neo.", small, smallBrush, x, y);

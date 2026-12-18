@@ -63,6 +63,7 @@ namespace BeamRebarBasic
         private readonly CheckBox _chkSideBars = new CheckBox();
         private readonly CheckBox _chkBendAnchorage = new CheckBox();
         private readonly CheckBox _chkMergeCollinear = new CheckBox();
+        private readonly CheckBox _chkColumnRebar = new CheckBox();
         private readonly CheckBox _chkReplaceOld = new CheckBox();
         private readonly CheckBox _chkFastView = new CheckBox();
 
@@ -89,7 +90,7 @@ namespace BeamRebarBasic
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(1004, 668);
+            ClientSize = new Size(1004, 676);
 
             Controls.Add(new Label
             {
@@ -168,27 +169,32 @@ namespace BeamRebarBasic
 
             // ----- Tùy chọn -----
             _chkSideBars.Text = "Thêm thép cấu tạo mặt bên khi chiều cao dầm > 700 mm (10.4.13)";
-            _chkSideBars.Bounds = new Rectangle(16, 508, 620, 22);
+            _chkSideBars.Bounds = new Rectangle(16, 506, 620, 22);
             _chkSideBars.Checked = current.SideBars;
             Controls.Add(_chkSideBars);
 
             _chkBendAnchorage.Text = "Bẻ neo 90° ở đầu thanh dọc (chiều dài neo ≥ 15d và ≥ 200 mm – 10.3.5.5)";
-            _chkBendAnchorage.Bounds = new Rectangle(16, 532, 620, 22);
+            _chkBendAnchorage.Bounds = new Rectangle(16, 528, 620, 22);
             _chkBendAnchorage.Checked = current.BendAnchorage;
             Controls.Add(_chkBendAnchorage);
 
             _chkMergeCollinear.Text = "Nối thanh dọc liên tục qua các dầm thẳng hàng, cùng cao độ và tiết diện";
-            _chkMergeCollinear.Bounds = new Rectangle(16, 556, 620, 22);
+            _chkMergeCollinear.Bounds = new Rectangle(16, 550, 620, 22);
             _chkMergeCollinear.Checked = current.MergeCollinear;
             Controls.Add(_chkMergeCollinear);
 
-            _chkReplaceOld.Text = "Xóa thép cũ do add-in này tạo trên dầm được chọn (tránh trùng khi chạy lại)";
-            _chkReplaceOld.Bounds = new Rectangle(16, 580, 620, 22);
+            _chkColumnRebar.Text = "Vẽ thép cột sơ bộ (4 thanh góc + đai) tại gối để thép dọc dầm neo vào cột";
+            _chkColumnRebar.Bounds = new Rectangle(16, 572, 620, 22);
+            _chkColumnRebar.Checked = current.ColumnRebar;
+            Controls.Add(_chkColumnRebar);
+
+            _chkReplaceOld.Text = "Xóa thép cũ do add-in này tạo trên dầm/cột liên quan (tránh trùng khi chạy lại)";
+            _chkReplaceOld.Bounds = new Rectangle(16, 594, 620, 22);
             _chkReplaceOld.Checked = current.ReplaceOld;
             Controls.Add(_chkReplaceOld);
 
             _chkFastView.Text = "Giảm lag: tắt hiện rõ (unobscured) ở các 3D view khác";
-            _chkFastView.Bounds = new Rectangle(16, 604, 620, 22);
+            _chkFastView.Bounds = new Rectangle(16, 616, 620, 22);
             _chkFastView.Checked = current.HideInOther3DViews;
             Controls.Add(_chkFastView);
 
@@ -196,13 +202,13 @@ namespace BeamRebarBasic
             var gbPreview = new GroupBox
             {
                 Text = "Xem trước mặt cắt ngang",
-                Bounds = new Rectangle(650, 34, 338, 624)
+                Bounds = new Rectangle(650, 34, 338, 636)
             };
-            _preview.Bounds = new Rectangle(8, 18, 320, 600);
+            _preview.Bounds = new Rectangle(8, 18, 320, 612);
             gbPreview.Controls.Add(_preview);
             Controls.Add(gbPreview);
 
-            var btnOk = new Button { Text = "Tạo thép", Bounds = new Rectangle(434, 628, 100, 30) };
+            var btnOk = new Button { Text = "Tạo thép", Bounds = new Rectangle(434, 640, 100, 30) };
             btnOk.Click += OnOk;
             AcceptButton = btnOk;
             Controls.Add(btnOk);
@@ -210,7 +216,7 @@ namespace BeamRebarBasic
             var btnCancel = new Button
             {
                 Text = "Hủy",
-                Bounds = new Rectangle(542, 628, 94, 30),
+                Bounds = new Rectangle(542, 640, 94, 30),
                 DialogResult = DialogResult.Cancel
             };
             CancelButton = btnCancel;
@@ -344,6 +350,7 @@ namespace BeamRebarBasic
                 SideBars = _chkSideBars.Checked,
                 BendAnchorage = _chkBendAnchorage.Checked,
                 MergeCollinear = _chkMergeCollinear.Checked,
+                ColumnRebar = _chkColumnRebar.Checked,
                 ReplaceOld = _chkReplaceOld.Checked,
                 HideInOther3DViews = _chkFastView.Checked
             };
@@ -376,7 +383,7 @@ namespace BeamRebarBasic
 
             CheckBox[] checks =
             {
-                _chkHighStrength, _chkAutoCover, _chkSideBars, _chkBendAnchorage, _chkMergeCollinear
+                _chkHighStrength, _chkAutoCover, _chkSideBars, _chkBendAnchorage, _chkMergeCollinear, _chkColumnRebar
             };
             for (int i = 0; i < checks.Length; i++) checks[i].CheckedChanged += h;
 

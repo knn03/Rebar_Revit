@@ -127,7 +127,7 @@ namespace BeamRebarBasic
             return true;
         }
 
-        private static Solid FindMainSolid(FamilyInstance beam, Options geomOptions)
+        internal static Solid FindMainSolid(FamilyInstance beam, Options geomOptions)
         {
             GeometryElement geom = beam.get_Geometry(geomOptions);
             if (geom == null) return null;
