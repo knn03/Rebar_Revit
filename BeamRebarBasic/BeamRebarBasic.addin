@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>Beam Rebar Basic</Name>
+    <Assembly>BeamRebarBasic.dll</Assembly>
+    <AddInId>A13B7BC7-2421-4C14-B4C4-2362D1908B17</AddInId>
+    <FullClassName>BeamRebarBasic.App</FullClassName>
+    <VendorId>BeamRebarBasic</VendorId>
+    <VendorDescription>Lightweight basic beam rebar add-in (longitudinal bars + stirrups)</VendorDescription>
+  </AddIn>
+</RevitAddIns>

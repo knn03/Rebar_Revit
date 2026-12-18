@@ -1,0 +1,27 @@
+# Build output
+bin/
+obj/
+*.dll
+*.pdb
+*.exe
+
+# IDE / user files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# NuGet
+packages/
+*.nupkg
+
+# Revit models / families / local logs (không đưa mô hình vào repo)
+*.rvt
+*.rvt.*
+*.rfa
+*.rte
+*.log
+
+# Local settings
+settings.txt
