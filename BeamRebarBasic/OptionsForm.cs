@@ -8,18 +8,59 @@ namespace BeamRebarBasic
     /// <summary>
     /// Hộp thoại nhập thông số - WinForms thuần (có sẵn trong .NET, không kéo thêm thư viện UI nào).
     /// Không dùng data binding, không MVVM để giữ add-in nhỏ và nhanh.
+    /// Bố cục theo TCVN 5574:2018 chương 10: lớp dọc 1..3 (trên/dưới), thép đai chia vùng, Bảng 19.
     /// </summary>
     internal sealed class OptionsForm : Form
     {
+        private sealed class ScopeItem
+        {
+            public readonly BarScope Scope;
+            public readonly string Text;
+
+            public ScopeItem(BarScope scope, string text)
+            {
+                Scope = scope;
+                Text = text;
+            }
+
+            public override string ToString()
+            {
+                return Text;
+            }
+        }
+
         private readonly List<BarTypeItem> _barTypes;
-        private readonly ComboBox _cboTop = new ComboBox();
-        private readonly ComboBox _cboBot = new ComboBox();
+
+        private readonly ComboBox _cboTop1 = new ComboBox();
+        private readonly ComboBox _cboTop2 = new ComboBox();
+        private readonly ComboBox _cboTop3 = new ComboBox();
+        private readonly ComboBox _cboBot1 = new ComboBox();
+        private readonly ComboBox _cboBot2 = new ComboBox();
+        private readonly ComboBox _cboBot3 = new ComboBox();
+
+        private readonly NumericUpDown _nudTop1 = MakeNud(1, 20, 1);
+        private readonly NumericUpDown _nudTop2 = MakeNud(0, 20, 1);
+        private readonly NumericUpDown _nudTop3 = MakeNud(0, 20, 1);
+        private readonly NumericUpDown _nudBot1 = MakeNud(1, 30, 1);
+        private readonly NumericUpDown _nudBot2 = MakeNud(0, 30, 1);
+        private readonly NumericUpDown _nudBot3 = MakeNud(0, 30, 1);
+
+        private readonly ComboBox _cboTop2Scope = new ComboBox();
+        private readonly ComboBox _cboTop3Scope = new ComboBox();
+        private readonly ComboBox _cboBot2Scope = new ComboBox();
+        private readonly ComboBox _cboBot3Scope = new ComboBox();
+
         private readonly ComboBox _cboStir = new ComboBox();
-        private readonly NumericUpDown _nudTopCount = MakeNud(2, 20, 1);
-        private readonly NumericUpDown _nudBotCount = MakeNud(2, 30, 1);
-        private readonly NumericUpDown _nudStirSpacing = MakeNud(30, 2000, 10);
-        private readonly NumericUpDown _nudCover = MakeNud(10, 100, 5);
+        private readonly NumericUpDown _nudStirDense = MakeNud(0, 1000, 10);
+        private readonly NumericUpDown _nudStirMid = MakeNud(0, 1000, 10);
+        private readonly NumericUpDown _nudZoneLen = MakeNud(0, 20000, 50);
+        private readonly CheckBox _chkHighStrength = new CheckBox();
+
         private readonly CheckBox _chkAutoCover = new CheckBox();
+        private readonly NumericUpDown _nudCover = MakeNud(10, 100, 5);
+        private readonly ComboBox _cboCoverCond = new ComboBox();
+
+        private readonly CheckBox _chkSideBars = new CheckBox();
         private readonly CheckBox _chkReplaceOld = new CheckBox();
         private readonly CheckBox _chkFastView = new CheckBox();
 
@@ -29,7 +70,7 @@ namespace BeamRebarBasic
         {
             _barTypes = barTypes;
 
-            Text = "Thép dầm cơ bản";
+            Text = "Thép dầm theo TCVN 5574:2018";
             Font = new Font("Segoe UI", 9F);
             AutoScaleMode = AutoScaleMode.Font;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -37,67 +78,100 @@ namespace BeamRebarBasic
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(500, 462);
+            ClientSize = new Size(648, 636);
 
             Controls.Add(new Label
             {
-                Bounds = new Rectangle(14, 12, 472, 20),
-                Text = "Đã chọn " + beamCount + " dầm. Mỗi dầm tạo 3 bộ thép: lớp trên, lớp dưới, thép đai."
+                Bounds = new Rectangle(14, 10, 620, 18),
+                Text = "Đã chọn " + beamCount + " dầm. Cấu tạo theo TCVN 5574:2018 (chương 10 – Yêu cầu cấu tạo)."
             });
 
-            // ----- Thép dọc -----
-            var gbLong = new GroupBox { Text = "Thép dọc", Bounds = new Rectangle(12, 40, 476, 110) };
-            gbLong.Controls.Add(MakeLabel("Lớp trên:", 14, 30, 120));
-            AddCombo(gbLong, _cboTop, 140, 26, 205, current.TopDiaMm);
-            gbLong.Controls.Add(MakeLabel("Số thanh:", 358, 30, 62));
-            _nudTopCount.Bounds = new Rectangle(422, 25, 48, 23);
-            _nudTopCount.Value = Clamp(current.TopCount, _nudTopCount);
-            gbLong.Controls.Add(_nudTopCount);
+            BuildLongGroup(true, 34, "Thép dọc lớp trên", current,
+                _cboTop1, _nudTop1, current.TopDiaMm, current.TopCount,
+                _cboTop2, _nudTop2, _cboTop2Scope, current.Top2DiaMm, current.Top2Count, current.Top2Scope,
+                _cboTop3, _nudTop3, _cboTop3Scope, current.Top3DiaMm, current.Top3Count, current.Top3Scope, true);
 
-            gbLong.Controls.Add(MakeLabel("Lớp dưới:", 14, 72, 120));
-            AddCombo(gbLong, _cboBot, 140, 68, 205, current.BotDiaMm);
-            gbLong.Controls.Add(MakeLabel("Số thanh:", 358, 72, 62));
-            _nudBotCount.Bounds = new Rectangle(422, 67, 48, 23);
-            _nudBotCount.Value = Clamp(current.BotCount, _nudBotCount);
-            gbLong.Controls.Add(_nudBotCount);
-            Controls.Add(gbLong);
+            BuildLongGroup(false, 166, "Thép dọc lớp dưới", current,
+                _cboBot1, _nudBot1, current.BotDiaMm, current.BotCount,
+                _cboBot2, _nudBot2, _cboBot2Scope, current.Bot2DiaMm, current.Bot2Count, current.Bot2Scope,
+                _cboBot3, _nudBot3, _cboBot3Scope, current.Bot3DiaMm, current.Bot3Count, current.Bot3Scope, false);
 
             // ----- Thép đai -----
-            var gbStir = new GroupBox { Text = "Thép đai", Bounds = new Rectangle(12, 158, 476, 108) };
-            gbStir.Controls.Add(MakeLabel("Đường kính:", 14, 30, 120));
-            AddCombo(gbStir, _cboStir, 140, 26, 205, current.StirrupDiaMm);
-            gbStir.Controls.Add(MakeLabel("Khoảng cách (mm):", 14, 72, 124));
-            _nudStirSpacing.Bounds = new Rectangle(140, 67, 90, 23);
-            _nudStirSpacing.Value = Clamp((decimal)current.StirrupSpacingMm, _nudStirSpacing);
-            gbStir.Controls.Add(_nudStirSpacing);
+            var gbStir = new GroupBox { Text = "Thép đai – chia vùng theo TCVN 5574:2018 (10.3.4.3)", Bounds = new Rectangle(12, 298, 624, 112) };
+            gbStir.Controls.Add(MakeLabel("Đường kính đai:", 14, 24, 120));
+            AddCombo(gbStir, _cboStir, 140, 20, 150, current.StirrupDiaMm);
+
+            _chkHighStrength.Text = "Bê tông cấp B70–B100 (giới hạn 250/400 mm)";
+            _chkHighStrength.Bounds = new Rectangle(320, 21, 290, 22);
+            _chkHighStrength.Checked = current.HighStrengthConcrete;
+            gbStir.Controls.Add(_chkHighStrength);
+
+            gbStir.Controls.Add(MakeLabel("Bước vùng gối (mm):", 14, 54, 132));
+            _nudStirDense.Bounds = new Rectangle(148, 50, 70, 23);
+            _nudStirDense.Value = Clamp((decimal)current.StirrupDenseMm, _nudStirDense);
+            gbStir.Controls.Add(_nudStirDense);
+
+            gbStir.Controls.Add(MakeLabel("Bước giữa nhịp (mm):", 242, 54, 132));
+            _nudStirMid.Bounds = new Rectangle(376, 50, 70, 23);
+            _nudStirMid.Value = Clamp((decimal)current.StirrupMidMm, _nudStirMid);
+            gbStir.Controls.Add(_nudStirMid);
+            gbStir.Controls.Add(MakeLabel("0 = tự động theo TCVN", 452, 54, 165));
+
+            gbStir.Controls.Add(MakeLabel("Chiều dài vùng gối mỗi đầu (mm):", 14, 82, 170));
+            _nudZoneLen.Bounds = new Rectangle(190, 78, 70, 23);
+            _nudZoneLen.Value = Clamp((decimal)current.ZoneLenMm, _nudZoneLen);
+            gbStir.Controls.Add(_nudZoneLen);
+            gbStir.Controls.Add(MakeLabel("0 = L/4 (≥ 500 mm) và ≤ L/3", 268, 82, 300));
             Controls.Add(gbStir);
 
             // ----- Lớp bảo vệ -----
-            var gbCover = new GroupBox { Text = "Lớp bảo vệ", Bounds = new Rectangle(12, 274, 476, 62) };
+            var gbCover = new GroupBox { Text = "Lớp bảo vệ – Bảng 19 (10.3.1.2)", Bounds = new Rectangle(12, 416, 624, 86) };
             _chkAutoCover.Text = "Tự lấy từ Cover Type chung của cấu kiện (nếu có)";
-            _chkAutoCover.Bounds = new Rectangle(16, 25, 340, 22);
+            _chkAutoCover.Bounds = new Rectangle(16, 22, 318, 22);
             _chkAutoCover.Checked = current.AutoCover;
             _chkAutoCover.CheckedChanged += (s, e) => _nudCover.Enabled = !_chkAutoCover.Checked;
             gbCover.Controls.Add(_chkAutoCover);
-            _nudCover.Bounds = new Rectangle(362, 22, 64, 23);
+
+            gbCover.Controls.Add(MakeLabel("Điều kiện làm việc:", 342, 24, 126));
+            _cboCoverCond.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cboCoverCond.Bounds = new Rectangle(470, 20, 144, 24);
+            _cboCoverCond.Items.AddRange(new object[]
+            {
+                "1 – Trong nhà khô (≥20)",
+                "2 – Trong nhà ẩm >75% (≥25)",
+                "3 – Ngoài trời (≥30)",
+                "4 – Trong đất/móng (≥40)"
+            });
+            int ci = current.CoverCondition - 1;
+            if (ci < 0 || ci > 3) ci = 0;
+            _cboCoverCond.SelectedIndex = ci;
+            gbCover.Controls.Add(_cboCoverCond);
+
+            gbCover.Controls.Add(MakeLabel("Lớp bảo vệ nhập tay (mm):", 14, 52, 172));
+            _nudCover.Bounds = new Rectangle(190, 48, 70, 23);
             _nudCover.Value = Clamp((decimal)current.CoverMm, _nudCover);
             _nudCover.Enabled = !current.AutoCover;
             gbCover.Controls.Add(_nudCover);
-            gbCover.Controls.Add(MakeLabel("mm", 432, 26, 30));
+            gbCover.Controls.Add(MakeLabel("≥ Ø thanh lớn nhất và ≥ 10 mm", 270, 52, 280));
             Controls.Add(gbCover);
 
             // ----- Tùy chọn -----
+            _chkSideBars.Text = "Thêm thép cấu tạo mặt bên khi chiều cao dầm > 700 mm (10.4.13)";
+            _chkSideBars.Bounds = new Rectangle(16, 510, 610, 22);
+            _chkSideBars.Checked = current.SideBars;
+            Controls.Add(_chkSideBars);
+
             _chkReplaceOld.Text = "Xóa thép cũ do add-in này tạo trên dầm được chọn (tránh trùng khi chạy lại)";
-            _chkReplaceOld.Bounds = new Rectangle(16, 344, 472, 22);
+            _chkReplaceOld.Bounds = new Rectangle(16, 536, 610, 22);
             _chkReplaceOld.Checked = current.ReplaceOld;
             Controls.Add(_chkReplaceOld);
 
             _chkFastView.Text = "Giảm lag: tắt hiện rõ (unobscured) ở các 3D view khác";
-            _chkFastView.Bounds = new Rectangle(16, 370, 472, 22);
+            _chkFastView.Bounds = new Rectangle(16, 562, 610, 22);
             _chkFastView.Checked = current.HideInOther3DViews;
             Controls.Add(_chkFastView);
 
-            var btnOk = new Button { Text = "Tạo thép", Bounds = new Rectangle(288, 414, 96, 30) };
+            var btnOk = new Button { Text = "Tạo thép", Bounds = new Rectangle(434, 596, 100, 30) };
             btnOk.Click += OnOk;
             AcceptButton = btnOk;
             Controls.Add(btnOk);
@@ -105,25 +179,123 @@ namespace BeamRebarBasic
             var btnCancel = new Button
             {
                 Text = "Hủy",
-                Bounds = new Rectangle(392, 414, 96, 30),
+                Bounds = new Rectangle(542, 596, 94, 30),
                 DialogResult = DialogResult.Cancel
             };
             CancelButton = btnCancel;
             Controls.Add(btnCancel);
         }
 
+        private void BuildLongGroup(
+            bool isTop, int y, string title, RebarOptions current,
+            ComboBox cbo1, NumericUpDown nud1, double dia1, int count1,
+            ComboBox cbo2, NumericUpDown nud2, ComboBox scope2, double dia2, int count2, BarScope scopeVal2,
+            ComboBox cbo3, NumericUpDown nud3, ComboBox scope3, double dia3, int count3, BarScope scopeVal3,
+            bool topScopes)
+        {
+            var gb = new GroupBox { Text = title, Bounds = new Rectangle(12, y, 624, 126) };
+
+            gb.Controls.Add(MakeLabel("Đường kính", 150, 18, 120));
+            gb.Controls.Add(MakeLabel("Số thanh", 312, 18, 60));
+            gb.Controls.Add(MakeLabel("Phạm vi", 388, 18, 120));
+
+            // Lớp 1
+            gb.Controls.Add(MakeLabel(isTop ? "Lớp 1 (sát mặt trên)" : "Lớp 1 (sát mặt dưới)", 14, 40, 136));
+            AddCombo(gb, cbo1, 150, 36, 150, dia1);
+            nud1.Bounds = new Rectangle(312, 36, 56, 23);
+            nud1.Value = Clamp(count1, nud1);
+            gb.Controls.Add(nud1);
+            gb.Controls.Add(MakeLabel("Suốt dầm", 388, 40, 120));
+
+            // Lớp 2
+            gb.Controls.Add(MakeLabel("Lớp 2", 14, 68, 100));
+            AddCombo(gb, cbo2, 150, 64, 150, dia2);
+            nud2.Bounds = new Rectangle(312, 64, 56, 23);
+            nud2.Value = Clamp(count2, nud2);
+            gb.Controls.Add(nud2);
+            AddScopeCombo(gb, scope2, 388, 64, 200, topScopes, scopeVal2);
+
+            // Lớp 3
+            gb.Controls.Add(MakeLabel("Lớp 3", 14, 96, 100));
+            AddCombo(gb, cbo3, 150, 92, 150, dia3);
+            nud3.Bounds = new Rectangle(312, 92, 56, 23);
+            nud3.Value = Clamp(count3, nud3);
+            gb.Controls.Add(nud3);
+            AddScopeCombo(gb, scope3, 388, 92, 200, topScopes, scopeVal3);
+
+            Controls.Add(gb);
+        }
+
+        private void AddScopeCombo(Control parent, ComboBox cbo, int x, int y, int width, bool topScopes, BarScope current)
+        {
+            cbo.DropDownStyle = ComboBoxStyle.DropDownList;
+            cbo.Bounds = new Rectangle(x, y, width, 24);
+            cbo.Items.Clear();
+            if (topScopes)
+            {
+                cbo.Items.Add(new ScopeItem(BarScope.FullSpan, "Suốt dầm"));
+                cbo.Items.Add(new ScopeItem(BarScope.EndZones, "Vùng gối (2 đầu dầm)"));
+            }
+            else
+            {
+                cbo.Items.Add(new ScopeItem(BarScope.FullSpan, "Suốt dầm"));
+                cbo.Items.Add(new ScopeItem(BarScope.MidSpan, "Giữa nhịp"));
+            }
+            BarScope want = current;
+            if (topScopes && want != BarScope.FullSpan) want = BarScope.EndZones;
+            if (!topScopes && want != BarScope.FullSpan) want = BarScope.MidSpan;
+            for (int i = 0; i < cbo.Items.Count; i++)
+            {
+                if (((ScopeItem)cbo.Items[i]).Scope == want)
+                {
+                    cbo.SelectedIndex = i;
+                    break;
+                }
+            }
+            if (cbo.SelectedIndex < 0) cbo.SelectedIndex = 0;
+            parent.Controls.Add(cbo);
+        }
+
         private void OnOk(object sender, EventArgs e)
         {
+            if (_cboTop1.SelectedItem == null || _cboBot1.SelectedItem == null || _cboStir.SelectedItem == null)
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
+
             Result = new RebarOptions
             {
-                TopDiaMm = ((BarTypeItem)_cboTop.SelectedItem).DiaMm,
-                TopCount = (int)_nudTopCount.Value,
-                BotDiaMm = ((BarTypeItem)_cboBot.SelectedItem).DiaMm,
-                BotCount = (int)_nudBotCount.Value,
+                TopDiaMm = ((BarTypeItem)_cboTop1.SelectedItem).DiaMm,
+                TopCount = (int)_nudTop1.Value,
+                Top2DiaMm = ((BarTypeItem)_cboTop2.SelectedItem).DiaMm,
+                Top2Count = (int)_nudTop2.Value,
+                Top2Scope = ((ScopeItem)_cboTop2Scope.SelectedItem).Scope,
+                Top3DiaMm = ((BarTypeItem)_cboTop3.SelectedItem).DiaMm,
+                Top3Count = (int)_nudTop3.Value,
+                Top3Scope = ((ScopeItem)_cboTop3Scope.SelectedItem).Scope,
+
+                BotDiaMm = ((BarTypeItem)_cboBot1.SelectedItem).DiaMm,
+                BotCount = (int)_nudBot1.Value,
+                Bot2DiaMm = ((BarTypeItem)_cboBot2.SelectedItem).DiaMm,
+                Bot2Count = (int)_nudBot2.Value,
+                Bot2Scope = ((ScopeItem)_cboBot2Scope.SelectedItem).Scope,
+                Bot3DiaMm = ((BarTypeItem)_cboBot3.SelectedItem).DiaMm,
+                Bot3Count = (int)_nudBot3.Value,
+                Bot3Scope = ((ScopeItem)_cboBot3Scope.SelectedItem).Scope,
+
                 StirrupDiaMm = ((BarTypeItem)_cboStir.SelectedItem).DiaMm,
-                StirrupSpacingMm = (double)_nudStirSpacing.Value,
+                StirrupDenseMm = (double)_nudStirDense.Value,
+                StirrupMidMm = (double)_nudStirMid.Value,
+                ZoneLenMm = (double)_nudZoneLen.Value,
+                HighStrengthConcrete = _chkHighStrength.Checked,
+
                 AutoCover = _chkAutoCover.Checked,
                 CoverMm = (double)_nudCover.Value,
+                CoverCondition = _cboCoverCond.SelectedIndex + 1,
+
+                SideBars = _chkSideBars.Checked,
                 ReplaceOld = _chkReplaceOld.Checked,
                 HideInOther3DViews = _chkFastView.Checked
             };
@@ -138,6 +310,7 @@ namespace BeamRebarBasic
             cbo.Items.Clear();
             for (int i = 0; i < _barTypes.Count; i++) cbo.Items.Add(_barTypes[i]);
             cbo.SelectedIndex = _barTypes.IndexOf(BarTypeCatalog.FindNearest(_barTypes, diaMm));
+            if (cbo.SelectedIndex < 0) cbo.SelectedIndex = 0;
             parent.Controls.Add(cbo);
         }
 

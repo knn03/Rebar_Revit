@@ -117,9 +117,9 @@ namespace BeamRebarBasic
                 if (res.Warnings.Count > 12) sb.AppendLine("… và " + (res.Warnings.Count - 12) + " cảnh báo khác.");
             }
 
-            var td = new TaskDialog("Thép dầm cơ bản")
+            var td = new TaskDialog("Thép dầm – TCVN 5574:2018")
             {
-                MainInstruction = res.BeamsOk > 0 ? "Đã tạo thép dầm" : "Không tạo được thép",
+                MainInstruction = res.BeamsOk > 0 ? "Đã tạo thép dầm theo TCVN 5574:2018" : "Không tạo được thép",
                 MainContent = sb.ToString()
             };
             td.Show();
