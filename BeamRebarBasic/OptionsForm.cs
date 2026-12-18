@@ -61,14 +61,25 @@ namespace BeamRebarBasic
         private readonly ComboBox _cboCoverCond = new ComboBox();
 
         private readonly CheckBox _chkSideBars = new CheckBox();
+        private readonly CheckBox _chkBendAnchorage = new CheckBox();
+        private readonly CheckBox _chkMergeCollinear = new CheckBox();
         private readonly CheckBox _chkReplaceOld = new CheckBox();
         private readonly CheckBox _chkFastView = new CheckBox();
 
+        private readonly CrossSectionPreview _preview = new CrossSectionPreview();
+        private readonly double _bMm;
+        private readonly double _hMm;
+        private readonly double _hostCoverMm;
+
         public RebarOptions Result { get; private set; }
 
-        public OptionsForm(int beamCount, List<BarTypeItem> barTypes, RebarOptions current)
+        public OptionsForm(int beamCount, List<BarTypeItem> barTypes, RebarOptions current,
+            double bMm, double hMm, double hostCoverMm)
         {
             _barTypes = barTypes;
+            _bMm = bMm;
+            _hMm = hMm;
+            _hostCoverMm = hostCoverMm;
 
             Text = "Thép dầm theo TCVN 5574:2018";
             Font = new Font("Segoe UI", 9F);
@@ -78,7 +89,7 @@ namespace BeamRebarBasic
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(648, 636);
+            ClientSize = new Size(1004, 668);
 
             Controls.Add(new Label
             {
@@ -117,7 +128,7 @@ namespace BeamRebarBasic
             gbStir.Controls.Add(_nudStirMid);
             gbStir.Controls.Add(MakeLabel("0 = tự động theo TCVN", 452, 54, 165));
 
-            gbStir.Controls.Add(MakeLabel("Chiều dài vùng gối mỗi đầu (mm):", 14, 82, 170));
+            gbStir.Controls.Add(MakeLabel("Chiều dài vùng gối (mm):", 14, 82, 170));
             _nudZoneLen.Bounds = new Rectangle(190, 78, 70, 23);
             _nudZoneLen.Value = Clamp((decimal)current.ZoneLenMm, _nudZoneLen);
             gbStir.Controls.Add(_nudZoneLen);
@@ -157,21 +168,41 @@ namespace BeamRebarBasic
 
             // ----- Tùy chọn -----
             _chkSideBars.Text = "Thêm thép cấu tạo mặt bên khi chiều cao dầm > 700 mm (10.4.13)";
-            _chkSideBars.Bounds = new Rectangle(16, 510, 610, 22);
+            _chkSideBars.Bounds = new Rectangle(16, 508, 620, 22);
             _chkSideBars.Checked = current.SideBars;
             Controls.Add(_chkSideBars);
 
+            _chkBendAnchorage.Text = "Bẻ neo 90° ở đầu thanh dọc (chiều dài neo ≥ 15d và ≥ 200 mm – 10.3.5.5)";
+            _chkBendAnchorage.Bounds = new Rectangle(16, 532, 620, 22);
+            _chkBendAnchorage.Checked = current.BendAnchorage;
+            Controls.Add(_chkBendAnchorage);
+
+            _chkMergeCollinear.Text = "Nối thanh dọc liên tục qua các dầm thẳng hàng, cùng cao độ và tiết diện";
+            _chkMergeCollinear.Bounds = new Rectangle(16, 556, 620, 22);
+            _chkMergeCollinear.Checked = current.MergeCollinear;
+            Controls.Add(_chkMergeCollinear);
+
             _chkReplaceOld.Text = "Xóa thép cũ do add-in này tạo trên dầm được chọn (tránh trùng khi chạy lại)";
-            _chkReplaceOld.Bounds = new Rectangle(16, 536, 610, 22);
+            _chkReplaceOld.Bounds = new Rectangle(16, 580, 620, 22);
             _chkReplaceOld.Checked = current.ReplaceOld;
             Controls.Add(_chkReplaceOld);
 
             _chkFastView.Text = "Giảm lag: tắt hiện rõ (unobscured) ở các 3D view khác";
-            _chkFastView.Bounds = new Rectangle(16, 562, 610, 22);
+            _chkFastView.Bounds = new Rectangle(16, 604, 620, 22);
             _chkFastView.Checked = current.HideInOther3DViews;
             Controls.Add(_chkFastView);
 
-            var btnOk = new Button { Text = "Tạo thép", Bounds = new Rectangle(434, 596, 100, 30) };
+            // ----- Xem trước mặt cắt ngang -----
+            var gbPreview = new GroupBox
+            {
+                Text = "Xem trước mặt cắt ngang",
+                Bounds = new Rectangle(650, 34, 338, 624)
+            };
+            _preview.Bounds = new Rectangle(8, 18, 320, 600);
+            gbPreview.Controls.Add(_preview);
+            Controls.Add(gbPreview);
+
+            var btnOk = new Button { Text = "Tạo thép", Bounds = new Rectangle(434, 628, 100, 30) };
             btnOk.Click += OnOk;
             AcceptButton = btnOk;
             Controls.Add(btnOk);
@@ -179,11 +210,13 @@ namespace BeamRebarBasic
             var btnCancel = new Button
             {
                 Text = "Hủy",
-                Bounds = new Rectangle(542, 596, 94, 30),
+                Bounds = new Rectangle(542, 628, 94, 30),
                 DialogResult = DialogResult.Cancel
             };
             CancelButton = btnCancel;
             Controls.Add(btnCancel);
+
+            HookPreviewEvents();
         }
 
         private void BuildLongGroup(
@@ -258,32 +291,45 @@ namespace BeamRebarBasic
 
         private void OnOk(object sender, EventArgs e)
         {
-            if (_cboTop1.SelectedItem == null || _cboBot1.SelectedItem == null || _cboStir.SelectedItem == null)
+            RebarOptions o = ReadOptions();
+            if (o == null)
             {
                 DialogResult = DialogResult.Cancel;
                 Close();
                 return;
             }
+            Result = o;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
 
-            Result = new RebarOptions
+        /// <summary>Đọc thông số từ các control (dùng chung cho nút Tạo thép và hình xem trước).</summary>
+        private RebarOptions ReadOptions()
+        {
+            if (_cboTop1.SelectedItem == null || _cboBot1.SelectedItem == null || _cboStir.SelectedItem == null)
+            {
+                return null;
+            }
+
+            return new RebarOptions
             {
                 TopDiaMm = ((BarTypeItem)_cboTop1.SelectedItem).DiaMm,
                 TopCount = (int)_nudTop1.Value,
                 Top2DiaMm = ((BarTypeItem)_cboTop2.SelectedItem).DiaMm,
                 Top2Count = (int)_nudTop2.Value,
-                Top2Scope = ((ScopeItem)_cboTop2Scope.SelectedItem).Scope,
+                Top2Scope = ScopeOf(_cboTop2Scope, BarScope.EndZones),
                 Top3DiaMm = ((BarTypeItem)_cboTop3.SelectedItem).DiaMm,
                 Top3Count = (int)_nudTop3.Value,
-                Top3Scope = ((ScopeItem)_cboTop3Scope.SelectedItem).Scope,
+                Top3Scope = ScopeOf(_cboTop3Scope, BarScope.EndZones),
 
                 BotDiaMm = ((BarTypeItem)_cboBot1.SelectedItem).DiaMm,
                 BotCount = (int)_nudBot1.Value,
                 Bot2DiaMm = ((BarTypeItem)_cboBot2.SelectedItem).DiaMm,
                 Bot2Count = (int)_nudBot2.Value,
-                Bot2Scope = ((ScopeItem)_cboBot2Scope.SelectedItem).Scope,
+                Bot2Scope = ScopeOf(_cboBot2Scope, BarScope.MidSpan),
                 Bot3DiaMm = ((BarTypeItem)_cboBot3.SelectedItem).DiaMm,
                 Bot3Count = (int)_nudBot3.Value,
-                Bot3Scope = ((ScopeItem)_cboBot3Scope.SelectedItem).Scope,
+                Bot3Scope = ScopeOf(_cboBot3Scope, BarScope.MidSpan),
 
                 StirrupDiaMm = ((BarTypeItem)_cboStir.SelectedItem).DiaMm,
                 StirrupDenseMm = (double)_nudStirDense.Value,
@@ -296,11 +342,51 @@ namespace BeamRebarBasic
                 CoverCondition = _cboCoverCond.SelectedIndex + 1,
 
                 SideBars = _chkSideBars.Checked,
+                BendAnchorage = _chkBendAnchorage.Checked,
+                MergeCollinear = _chkMergeCollinear.Checked,
                 ReplaceOld = _chkReplaceOld.Checked,
                 HideInOther3DViews = _chkFastView.Checked
             };
-            DialogResult = DialogResult.OK;
-            Close();
+        }
+
+        private static BarScope ScopeOf(ComboBox cbo, BarScope fallback)
+        {
+            var item = cbo.SelectedItem as ScopeItem;
+            return item != null ? item.Scope : fallback;
+        }
+
+        private void HookPreviewEvents()
+        {
+            EventHandler h = (s, e) => RefreshPreview();
+
+            ComboBox[] combos =
+            {
+                _cboTop1, _cboTop2, _cboTop3, _cboBot1, _cboBot2, _cboBot3,
+                _cboTop2Scope, _cboTop3Scope, _cboBot2Scope, _cboBot3Scope,
+                _cboStir, _cboCoverCond
+            };
+            for (int i = 0; i < combos.Length; i++) combos[i].SelectedIndexChanged += h;
+
+            NumericUpDown[] nuds =
+            {
+                _nudTop1, _nudTop2, _nudTop3, _nudBot1, _nudBot2, _nudBot3,
+                _nudStirDense, _nudStirMid, _nudZoneLen, _nudCover
+            };
+            for (int i = 0; i < nuds.Length; i++) nuds[i].ValueChanged += h;
+
+            CheckBox[] checks =
+            {
+                _chkHighStrength, _chkAutoCover, _chkSideBars, _chkBendAnchorage, _chkMergeCollinear
+            };
+            for (int i = 0; i < checks.Length; i++) checks[i].CheckedChanged += h;
+
+            RefreshPreview();
+        }
+
+        private void RefreshPreview()
+        {
+            if (_preview == null) return;
+            _preview.SetData(ReadOptions() ?? new RebarOptions(), _bMm, _hMm, _hostCoverMm);
         }
 
         private void AddCombo(Control parent, ComboBox cbo, int x, int y, int width, double diaMm)

@@ -53,6 +53,8 @@ namespace BeamRebarBasic
         public int CoverCondition = 1;            // Bảng 19
 
         public bool SideBars = true;              // thép cấu tạo mặt bên khi h > 700 mm (10.4.13)
+        public bool BendAnchorage = true;         // bẻ neo 90° ở đầu thanh dọc (đoạn kết thúc)
+        public bool MergeCollinear = true;        // nối thanh dọc liên tục qua dầm thẳng hàng, cùng cao độ/tiết diện
         public bool ReplaceOld = true;
         public bool HideInOther3DViews = true;
 
@@ -108,6 +110,8 @@ namespace BeamRebarBasic
                         case "Cover": if (TryDouble(val, out d)) o.CoverMm = d; break;
                         case "CoverCondition": if (int.TryParse(val, out n)) o.CoverCondition = n; break;
                         case "SideBars": if (bool.TryParse(val, out b)) o.SideBars = b; break;
+                        case "BendAnchorage": if (bool.TryParse(val, out b)) o.BendAnchorage = b; break;
+                        case "MergeCollinear": if (bool.TryParse(val, out b)) o.MergeCollinear = b; break;
                         case "ReplaceOld": if (bool.TryParse(val, out b)) o.ReplaceOld = b; break;
                         case "HideInOther3DViews": if (bool.TryParse(val, out b)) o.HideInOther3DViews = b; break;
                     }
@@ -152,6 +156,8 @@ namespace BeamRebarBasic
                     "Cover=" + R(CoverMm),
                     "CoverCondition=" + CoverCondition.ToString(CultureInfo.InvariantCulture),
                     "SideBars=" + SideBars,
+                    "BendAnchorage=" + BendAnchorage,
+                    "MergeCollinear=" + MergeCollinear,
                     "ReplaceOld=" + ReplaceOld,
                     "HideInOther3DViews=" + HideInOther3DViews
                 });

@@ -5,6 +5,7 @@ using System.Text;
 using System.Windows.Forms;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Structure;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Selection;
 using TaskDialog = Autodesk.Revit.UI.TaskDialog;
@@ -80,8 +81,13 @@ namespace BeamRebarBasic
 
             // 3. Hộp thoại thông số (modal theo cửa sổ Revit).
             RebarOptions current = _lastOptions ?? RebarOptions.Load();
+
+            // Đọc nhanh tiết diện 1 dầm để vẽ hình xem trước mặt cắt ngang (chưa sửa model).
+            double bMm, hMm, hostCoverMm;
+            ReadPreviewSection(doc, beams, current, out bMm, out hMm, out hostCoverMm);
+
             RebarOptions chosen;
-            using (var form = new OptionsForm(beams.Count, barTypes, current))
+            using (var form = new OptionsForm(beams.Count, barTypes, current, bMm, hMm, hostCoverMm))
             {
                 DialogResult dr = form.ShowDialog(new OwnerWindow(uiApp.MainWindowHandle));
                 if (dr != DialogResult.OK) return Result.Cancelled;
@@ -107,6 +113,11 @@ namespace BeamRebarBasic
             var sb = new StringBuilder();
             sb.AppendLine("Dầm đã tạo thép: " + res.BeamsOk + "/" + beams.Count);
             sb.AppendLine("Số bộ thép (Rebar set) đã tạo: " + res.SetsCreated);
+            if (res.MergedRuns > 0)
+            {
+                sb.AppendLine("Nhóm dầm thẳng hàng nối thép dọc liên tục: " + res.MergedRuns +
+                              " (gồm " + res.MergedBeams + " dầm)");
+            }
             if (res.OldDeleted > 0) sb.AppendLine("Đã xóa thép cũ của add-in: " + res.OldDeleted);
             sb.AppendLine("Thời gian: " + res.ElapsedMs.ToString("0") + " ms");
             if (res.Warnings.Count > 0)
@@ -124,6 +135,41 @@ namespace BeamRebarBasic
             };
             td.Show();
             return Result.Succeeded;
+        }
+
+        /// <summary>Đọc tiết diện và lớp bảo vệ của dầm đầu tiên đọc được, phục vụ hình xem trước.</summary>
+        private static void ReadPreviewSection(Document doc, List<FamilyInstance> beams, RebarOptions opt,
+            out double bMm, out double hMm, out double coverMm)
+        {
+            bMm = 220;
+            hMm = 400;
+            coverMm = opt.CoverMm;
+
+            var geomOptions = new Options
+            {
+                ComputeReferences = false,
+                DetailLevel = ViewDetailLevel.Fine,
+                IncludeNonVisibleObjects = false
+            };
+
+            foreach (FamilyInstance beam in beams)
+            {
+                try
+                {
+                    if (!RebarHostData.IsValidHost(beam)) continue;
+                    BeamSection sec;
+                    string err;
+                    if (!BeamGeometryReader.TryRead(beam, geomOptions, out sec, out err)) continue;
+                    bMm = Tcvn5574.ToMm(sec.B);
+                    hMm = Tcvn5574.ToMm(sec.H);
+                    coverMm = Tcvn5574.ToMm(RebarEngine.ResolveCover(beam, opt));
+                    return;
+                }
+                catch
+                {
+                    // Dầm lỗi hình học -> thử dầm tiếp theo, cuối cùng dùng giá trị mặc định.
+                }
+            }
         }
 
         private static List<FamilyInstance> CollectBeams(Document doc, IEnumerable<ElementId> ids)

@@ -13,6 +13,8 @@ namespace BeamRebarBasic
         public int BeamsOk;
         public int SetsCreated;
         public int OldDeleted;
+        public int MergedRuns;
+        public int MergedBeams;
         public double ElapsedMs;
         public readonly List<string> Warnings = new List<string>();
     }
@@ -34,18 +36,49 @@ namespace BeamRebarBasic
         public double Vc;          // cao độ tim lớp theo trục V cục bộ (feet)
     }
 
+    /// <summary>Dầm đã đọc hình học + lớp bảo vệ (đọc 1 lần trước transaction).</summary>
+    internal sealed class BeamInput
+    {
+        public FamilyInstance Beam;
+        public BeamSection Sec;
+        public double Cover;
+    }
+
+    /// <summary>Nhóm dầm thẳng hàng được nối thép dọc liên tục (1 dầm = 1 nhóm).</summary>
+    internal sealed class BeamRun
+    {
+        public readonly List<BeamInput> Beams = new List<BeamInput>();
+        public BeamSection Sec;    // tiết diện gộp dùng cho thép dọc
+        public double Cover;
+        public FamilyInstance Host;
+        public string Label;
+
+        public bool Merged
+        {
+            get { return Beams.Count > 1; }
+        }
+    }
+
     /// <summary>
     /// Phần lõi: tính vị trí và tạo thép theo TCVN 5574:2018 (chương 10).
     /// Tối ưu hiệu năng:
     ///   - Mỗi nhóm thanh là 1 Rebar element dùng layout rule của Revit (FixedNumber) thay vì tạo từng thanh.
     ///     Thép đai chia vùng: mỗi đoạn có bước khác nhau là 1 set (tối đa 3 set: gối trái - giữa nhịp - gối phải).
+    ///   - Dầm thẳng hàng, cùng cao độ/tiết diện được gộp thành 1 "run": thép dọc chạy liên tục,
+    ///     thép đai cũng trải liên tục theo run (vùng gối ở 2 đầu run, giữa nhịp ở giữa run).
     ///   - Toàn bộ dầm trong 1 Transaction, không gọi Regenerate trong vòng lặp.
-    ///   - Không tạo constraint thủ công; tận dụng constraint mặc định của Revit khi tạo shape-driven rebar.
     /// </summary>
     internal sealed class RebarEngine
     {
         public const string Marker = "BeamRebarBasic";
         private const double FtPerMm = 1.0 / 304.8;
+
+        // Dung sai gom nhóm dầm thẳng hàng
+        private const double JoinGapMm = 300;      // khe hở tối đa giữa 2 đầu dầm (bề rộng cột)
+        private const double JoinOverlapMm = 300;  // cho phép chồng đầu dầm tại gối
+        private const double AlignTolMm = 10;      // lệch tim theo phương ngang/đứng
+        private const double SectionTolMm = 2;     // chênh bề rộng/chiều cao
+        private const double CoverTolMm = 10;      // chênh lớp bảo vệ
 
         private static double Mm(double mm)
         {
@@ -112,7 +145,42 @@ namespace BeamRebarBasic
                     .ToList();
             }
 
-            // ---------- 2. Một transaction duy nhất cho cả batch ----------
+            // ---------- 2. Đọc hình học + lớp bảo vệ 1 lần (chưa sửa model) ----------
+            var inputs = new List<BeamInput>(beams.Count);
+            foreach (FamilyInstance beam in beams)
+            {
+                if (!RebarHostData.IsValidHost(beam))
+                {
+                    result.Warnings.Add("Dầm " + beam.Id + ": bỏ qua - không phải cấu kiện bê tông có thể chứa thép (kiểm tra vật liệu kết cấu).");
+                    continue;
+                }
+                BeamSection sec;
+                string err;
+                if (!BeamGeometryReader.TryRead(beam, geomOptions, out sec, out err))
+                {
+                    result.Warnings.Add("Dầm " + beam.Id + ": bỏ qua - " + err + ".");
+                    continue;
+                }
+                inputs.Add(new BeamInput
+                {
+                    Beam = beam,
+                    Sec = sec,
+                    Cover = ResolveCover(beam, opt)
+                });
+            }
+
+            if (inputs.Count == 0)
+            {
+                result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
+                return result;
+            }
+
+            // ---------- 3. Gom dầm thẳng hàng, cùng cao độ/tiết diện ----------
+            List<BeamRun> runs = BuildRuns(inputs, opt, result.Warnings);
+            result.MergedRuns = runs.Count(r => r.Merged);
+            result.MergedBeams = runs.Where(r => r.Merged).Sum(r => r.Beams.Count);
+
+            // ---------- 4. Một transaction duy nhất cho cả batch ----------
             using (var tx = new Transaction(doc, "Beam Rebar TCVN 5574:2018"))
             {
                 var fho = tx.GetFailureHandlingOptions();
@@ -130,44 +198,29 @@ namespace BeamRebarBasic
                         result.OldDeleted = DeleteOld(doc, beams);
                     }
 
-                    foreach (FamilyInstance beam in beams)
+                    foreach (BeamRun run in runs)
                     {
-                        var created = new List<ElementId>(10);
-                        var beamWarnings = new List<string>();
+                        var created = new List<ElementId>(12);
+                        var runWarnings = new List<string>();
                         string err;
                         try
                         {
-                            if (!RebarHostData.IsValidHost(beam))
+                            if (CreateForRun(doc, run, opt, catalog, stirBar, hook, other3DViews, created, runWarnings, out err))
                             {
-                                result.Warnings.Add("Dầm " + beam.Id + ": bỏ qua - không phải cấu kiện bê tông có thể chứa thép (kiểm tra vật liệu kết cấu).");
-                                continue;
-                            }
-
-                            BeamSection sec;
-                            if (!BeamGeometryReader.TryRead(beam, geomOptions, out sec, out err))
-                            {
-                                result.Warnings.Add("Dầm " + beam.Id + ": bỏ qua - " + err + ".");
-                                continue;
-                            }
-
-                            double cover = ResolveCover(beam, opt);
-                            if (CreateForBeam(doc, beam, sec, cover, opt, catalog, stirBar, hook, other3DViews, created, beamWarnings, out err))
-                            {
-                                result.BeamsOk++;
+                                result.BeamsOk += run.Beams.Count;
                                 result.SetsCreated += created.Count;
-                                result.Warnings.AddRange(beamWarnings);
+                                result.Warnings.AddRange(runWarnings);
                             }
                             else
                             {
                                 DeleteQuietly(doc, created);
-                                result.Warnings.Add("Dầm " + beam.Id + ": bỏ qua - " + err + ".");
+                                result.Warnings.Add(run.Label + ": bỏ qua - " + err + ".");
                             }
                         }
                         catch (Exception ex)
                         {
-                            // Một dầm lỗi không được kéo đổ cả batch.
                             DeleteQuietly(doc, created);
-                            result.Warnings.Add("Dầm " + beam.Id + ": lỗi - " + ex.Message);
+                            result.Warnings.Add(run.Label + ": lỗi - " + ex.Message);
                         }
                     }
 
@@ -197,15 +250,149 @@ namespace BeamRebarBasic
         }
 
         // =====================================================================
-        //  Tạo thép cho 1 dầm
+        //  Gom nhóm dầm thẳng hàng
         // =====================================================================
-        private static bool CreateForBeam(
-            Document doc, Element beam, BeamSection sec, double cover,
-            RebarOptions opt, List<BarTypeItem> catalog, RebarBarType stirBar, RebarHookType hook,
+        private static List<BeamRun> BuildRuns(List<BeamInput> inputs, RebarOptions opt, List<string> warnings)
+        {
+            var runs = new List<BeamRun>();
+            if (!opt.MergeCollinear)
+            {
+                foreach (BeamInput b in inputs) runs.Add(MakeRun(new List<BeamInput> { b }, null));
+                return runs;
+            }
+
+            var used = new bool[inputs.Count];
+            for (int i = 0; i < inputs.Count; i++)
+            {
+                if (used[i]) continue;
+                var members = new List<BeamInput> { inputs[i] };
+                used[i] = true;
+
+                bool changed = true;
+                while (changed)
+                {
+                    changed = false;
+                    for (int j = 0; j < inputs.Count; j++)
+                    {
+                        if (used[j]) continue;
+                        if (!Compatible(members[0], inputs[j])) continue;
+                        if (!Connects(members, inputs[j])) continue;
+                        members.Add(inputs[j]);
+                        used[j] = true;
+                        changed = true;
+                    }
+                }
+
+                BeamRun run = MakeRun(members, warnings);
+                if (run != null) runs.Add(run);
+            }
+            return runs;
+        }
+
+        private static bool Compatible(BeamInput a, BeamInput b)
+        {
+            double dot = a.Sec.W.DotProduct(b.Sec.W);
+            if (Math.Abs(Math.Abs(dot) - 1.0) > 1e-3) return false;
+            if (Math.Abs(a.Sec.B - b.Sec.B) > Mm(SectionTolMm)) return false;
+            if (Math.Abs(a.Sec.H - b.Sec.H) > Mm(SectionTolMm)) return false;
+
+            XYZ d = b.Sec.Origin - a.Sec.Origin;
+            if (Math.Abs(d.DotProduct(a.Sec.U)) > Mm(AlignTolMm)) return false;
+            if (Math.Abs(d.DotProduct(a.Sec.V)) > Mm(AlignTolMm)) return false;
+            if (Math.Abs(a.Cover - b.Cover) > Mm(CoverTolMm)) return false;
+            return true;
+        }
+
+        private static bool Connects(List<BeamInput> members, BeamInput candidate)
+        {
+            BeamSection reference = members[0].Sec;
+            double start, end;
+            Interval(members, reference, out start, out end);
+            double c = (candidate.Sec.Origin - reference.Origin).DotProduct(reference.W);
+            double js = c - candidate.Sec.L * 0.5;
+            double je = c + candidate.Sec.L * 0.5;
+
+            double gap = Math.Max(js - end, start - je);
+            return gap <= Mm(JoinGapMm) && gap >= -Mm(JoinOverlapMm);
+        }
+
+        private static void Interval(List<BeamInput> members, BeamSection reference, out double start, out double end)
+        {
+            start = double.MaxValue;
+            end = double.MinValue;
+            foreach (BeamInput m in members)
+            {
+                double c = (m.Sec.Origin - reference.Origin).DotProduct(reference.W);
+                double s = c - m.Sec.L * 0.5;
+                double e = c + m.Sec.L * 0.5;
+                if (s < start) start = s;
+                if (e > end) end = e;
+            }
+        }
+
+        private static BeamRun MakeRun(List<BeamInput> members, List<string> warnings)
+        {
+            if (members.Count == 0) return null;
+            BeamSection reference = members[0].Sec;
+
+            double start, end;
+            Interval(members, reference, out start, out end);
+            double length = end - start;
+            if (length <= 1e-4)
+            {
+                if (warnings != null) warnings.Add("Dầm " + members[0].Beam.Id + ": chiều dài gộp không hợp lệ, bỏ qua.");
+                return null;
+            }
+
+            var runSec = new BeamSection
+            {
+                U = reference.U,
+                V = reference.V,
+                W = reference.W,
+                B = reference.B,
+                H = reference.H,
+                Origin = reference.Origin + reference.W * ((start + end) * 0.5),
+                L = length
+            };
+
+            BeamInput host = members[0];
+            double hostStart = double.MaxValue;
+            foreach (BeamInput m in members)
+            {
+                double c = (m.Sec.Origin - reference.Origin).DotProduct(reference.W);
+                double s = c - m.Sec.L * 0.5;
+                if (s < hostStart)
+                {
+                    hostStart = s;
+                    host = m;
+                }
+            }
+
+            double cover = members.Max(m => m.Cover);
+            var run = new BeamRun
+            {
+                Sec = runSec,
+                Cover = cover,
+                Host = host.Beam
+            };
+            run.Beams.AddRange(members);
+            run.Label = members.Count == 1
+                ? "Dầm " + members[0].Beam.Id
+                : "Nhóm dầm " + string.Join(", ", members.Select(m => m.Beam.Id.ToString()).ToArray());
+            return run;
+        }
+
+        // =====================================================================
+        //  Tạo thép cho 1 nhóm dầm
+        // =====================================================================
+        private static bool CreateForRun(
+            Document doc, BeamRun run, RebarOptions opt, List<BarTypeItem> catalog,
+            RebarBarType stirBar, RebarHookType hook,
             List<View3D> other3DViews, List<ElementId> created, List<string> warnings, out string error)
         {
             error = null;
-            string tag = "Dầm " + beam.Id;
+            BeamSection sec = run.Sec;
+            string tag = run.Label;
 
             // ---------- 1. Danh sách lớp thép dọc ----------
             var top = new List<LayerSpec>();
@@ -250,6 +437,7 @@ namespace BeamRebarBasic
             }
 
             // ---------- 3. Lớp bảo vệ: 10.3.1.2 - Bảng 19 ----------
+            double cover = run.Cover;
             double coverMin = Tcvn5574.MinCover(opt.CoverCondition);
             coverMin = Math.Max(coverMin, Math.Max(maxLong, Mm(10)));
             if (cover < coverMin - 1e-9)
@@ -260,7 +448,7 @@ namespace BeamRebarBasic
             }
 
             // ---------- 4. Hình học đai ----------
-            double inset = cover + ds * 0.5;               // tim thép đai cách mặt bê tông: cover + ds/2
+            double inset = cover + ds * 0.5;
             double uS0 = -sec.B * 0.5 + inset;
             double uS1 = sec.B * 0.5 - inset;
             double vS0 = -sec.H * 0.5 + inset;
@@ -311,19 +499,11 @@ namespace BeamRebarBasic
                 }
             }
 
-            // ---------- 6. Chiều dài vùng đai dày ----------
-            double arrayLen = sec.L - 2.0 * inset;
-            if (arrayLen <= 1e-4)
-            {
-                error = "chiều dài dầm quá nhỏ so với lớp bảo vệ";
-                return false;
-            }
+            // ---------- 6. Chiều dài vùng đai dày (cho thép dọc cắt theo vùng) ----------
             double zoneLen = opt.ZoneLenMm > 0
                 ? Mm(opt.ZoneLenMm)
                 : Math.Max(sec.L * 0.25, Mm(500));
             zoneLen = Math.Min(zoneLen, sec.L / 3.0);
-            zoneLen = Math.Min(zoneLen, arrayLen * 0.5);
-            if (zoneLen < sDense) zoneLen = Math.Min(sDense, arrayLen * 0.5);
 
             // ---------- 7. Thép dọc: bố trí theo chiều cao (lớp 1..3) ----------
             List<PlacedLayer> topPlaced = LayoutVertical(vS0, vS1, ds, top, true);
@@ -335,14 +515,14 @@ namespace BeamRebarBasic
                 return false;
             }
 
-            // ---------- 8. Tạo thép dọc ----------
-            if (!CreateLongitudinalSets(doc, beam, sec, cover, ds, topPlaced, true, zoneLen,
-                    uS0, uS1, other3DViews, created, warnings, out error))
+            // ---------- 8. Tạo thép dọc (chạy liên tục cả nhóm dầm) ----------
+            if (!CreateLongitudinalSets(doc, run, cover, ds, topPlaced, true, zoneLen, opt,
+                    uS0, uS1, vS0, vS1, other3DViews, created, warnings, out error))
             {
                 return false;
             }
-            if (!CreateLongitudinalSets(doc, beam, sec, cover, ds, botPlaced, false, zoneLen,
-                    uS0, uS1, other3DViews, created, warnings, out error))
+            if (!CreateLongitudinalSets(doc, run, cover, ds, botPlaced, false, zoneLen, opt,
+                    uS0, uS1, vS0, vS1, other3DViews, created, warnings, out error))
             {
                 return false;
             }
@@ -370,19 +550,74 @@ namespace BeamRebarBasic
             }
 
             // ---------- 9. Thép đai chia vùng ----------
-            if (!CreateStirrupSets(doc, beam, sec, inset, uS0, uS1, vS0, vS1, arrayLen,
-                    zoneLen, sDense, sMid, stirBar, hook, other3DViews, created, out error))
+            if (run.Merged)
             {
-                return false;
+                // Run dầm thẳng hàng: đai trải liên tục trên cả run như một dầm dài
+                // (vùng gối ở 2 đầu run, giữa nhịp ở giữa run).
+                string err;
+                if (!CreateStirrupsForSection(doc, run, run.Host, run.Sec, run.Cover, ds,
+                        sDense, sMid, opt, stirBar, hook, other3DViews, created, warnings, out err))
+                {
+                    error = err;
+                    return false;
+                }
+            }
+            else
+            {
+                foreach (BeamInput b in run.Beams)
+                {
+                    string err;
+                    if (!CreateStirrupsForSection(doc, run, b.Beam, b.Sec, b.Cover, ds,
+                            sDense, sMid, opt, stirBar, hook, other3DViews, created, warnings, out err))
+                    {
+                        error = err;
+                        return false;
+                    }
+                }
             }
 
             // ---------- 10. Thép cấu tạo mặt bên khi h > 700 mm (10.4.13) ----------
             if (opt.SideBars && sec.H > Mm(700) && topPlaced.Count > 0 && botPlaced.Count > 0)
             {
-                CreateSideBars(doc, beam, sec, cover, ds, topPlaced, botPlaced, other3DViews, created);
+                CreateSideBars(doc, run.Host, sec, cover, ds, topPlaced, botPlaced, other3DViews, created);
             }
 
             return true;
+        }
+
+        /// <summary>Tạo thép đai chia vùng cho một tiết diện dầm (hoặc cả run dầm thẳng hàng).</summary>
+        private static bool CreateStirrupsForSection(
+            Document doc, BeamRun run, Element host, BeamSection sec, double cover, double ds,
+            double sDense, double sMid, RebarOptions opt, RebarBarType stirBar, RebarHookType hook,
+            List<View3D> views, List<ElementId> created, List<string> warnings, out string error)
+        {
+            error = null;
+            string tag = run.Merged ? run.Label : "Dầm " + host.Id;
+
+            double inset = cover + ds * 0.5;
+            double uS0 = -sec.B * 0.5 + inset;
+            double uS1 = sec.B * 0.5 - inset;
+            double vS0 = -sec.H * 0.5 + inset;
+            double vS1 = sec.H * 0.5 - inset;
+            if (uS1 - uS0 < ds * 0.5 || vS1 - vS0 < ds * 0.5)
+            {
+                warnings.Add(tag + ": tiết diện quá nhỏ cho thép đai, bỏ qua đai.");
+                return true;
+            }
+            double arrayLen = sec.L - 2.0 * inset;
+            if (arrayLen <= 1e-4)
+            {
+                warnings.Add(tag + ": chiều dài quá nhỏ cho thép đai, bỏ qua đai.");
+                return true;
+            }
+
+            double zoneLen = opt.ZoneLenMm > 0 ? Mm(opt.ZoneLenMm) : Math.Max(sec.L * 0.25, Mm(500));
+            zoneLen = Math.Min(zoneLen, sec.L / 3.0);
+            zoneLen = Math.Min(zoneLen, arrayLen * 0.5);
+            if (zoneLen < sDense) zoneLen = Math.Min(sDense, arrayLen * 0.5);
+
+            return CreateStirrupSets(doc, host, sec, inset, uS0, uS1, vS0, vS1, arrayLen,
+                zoneLen, sDense, sMid, stirBar, hook, views, created, out error);
         }
 
         private static void AddLayer(List<LayerSpec> list, bool isTop, int index, double diaMm, int count,
@@ -490,17 +725,19 @@ namespace BeamRebarBasic
         }
 
         private static bool CreateLongitudinalSets(
-            Document doc, Element beam, BeamSection sec, double cover, double ds,
-            List<PlacedLayer> placed, bool isTop, double zoneLen,
-            double uS0, double uS1, List<View3D> views, List<ElementId> created,
+            Document doc, BeamRun run, double cover, double ds,
+            List<PlacedLayer> placed, bool isTop, double zoneLen, RebarOptions opt,
+            double uS0, double uS1, double vS0, double vS1, List<View3D> views, List<ElementId> created,
             List<string> warnings, out string error)
         {
             error = null;
+            BeamSection sec = run.Sec;
+            string tag = run.Label;
+
             foreach (PlacedLayer pl in placed)
             {
                 LayerSpec layer = pl.Spec;
                 string name = (isTop ? "lớp trên " : "lớp dưới ") + layer.Index;
-                string tag = "Dầm " + beam.Id;
 
                 double u0 = uS0 + ds * 0.5 + layer.Dia * 0.5;
                 double u1 = uS1 - ds * 0.5 - layer.Dia * 0.5;
@@ -509,7 +746,6 @@ namespace BeamRebarBasic
                     warnings.Add(tag + ": " + name + " - tiết diện không đủ chỗ theo bề rộng, bỏ qua.");
                     continue;
                 }
-                // Nếu không có lớp dưới nhưng có lớp trên (hoặc ngược lại), vẫn cần đủ chiều cao; đã xử lý ở ResolveVerticalClashes.
 
                 int count = layer.Count;
                 double minClear = Math.Max(Tcvn5574.MinClearSpacing(isTop, layer.Index), layer.Dia);
@@ -553,20 +789,51 @@ namespace BeamRebarBasic
 
                 double lan = Tcvn5574.MinAnchorage(layer.Dia);
                 List<double[]> segs = LongSegments(layer, sA, sB, zoneLen, lan);
+
+                // Bẻ neo 90° ở 2 đầu thanh (hướng vào trong tiết diện: lớp trên bẻ xuống, lớp dưới bẻ lên).
+                double bendLen = 0;
+                if (opt.BendAnchorage)
+                {
+                    double available = isTop
+                        ? pl.Vc - (-sec.H * 0.5 + cover + ds)
+                        : (sec.H * 0.5 - cover - ds) - pl.Vc;
+                    bendLen = Math.Min(lan, available);
+                    if (bendLen < Mm(100))
+                    {
+                        bendLen = 0;
+                        warnings.Add(tag + ": " + name + " - không đủ chiều cao để bẻ neo 90°, để thanh thẳng.");
+                    }
+                }
+
                 bool endZoneBars = layer.Index > 1 && layer.Scope == BarScope.EndZones;
                 if (endZoneBars)
                 {
-                    warnings.Add(tag + ": " + name + " (vùng gối) kết thúc tại 2 đầu dầm, chưa neo vào cột — cần kiểm tra/neo thủ công.");
+                    warnings.Add(tag + ": " + name + " (vùng gối) kết thúc trong nhịp" +
+                                 (opt.BendAnchorage ? " — đã bẻ neo 90°; kiểm tra lại chiều dài neo." : " — kiểm tra chiều dài neo."));
+                }
+                else if (opt.BendAnchorage && bendLen > 0 && bendLen < lan - 1e-6)
+                {
+                    warnings.Add(tag + ": " + name + " — chiều dài bẻ neo 90° chỉ " + Fmt(ToMm(bendLen)) +
+                                 " mm < yêu cầu " + Fmt(ToMm(lan)) + " mm (10.3.5.5: ≥ 15d và ≥ 200 mm).");
                 }
 
                 foreach (double[] seg in segs)
                 {
-                    XYZ p0 = sec.P(u0, pl.Vc, seg[0]);
-                    XYZ p1 = sec.P(u0, pl.Vc, seg[1]);
-                    var curves = new List<Curve>(1) { Line.CreateBound(p0, p1) };
+                    double dir = isTop ? -1.0 : 1.0;
+                    List<Curve> curves = BarCurves(sec, u0, pl.Vc, seg[0], seg[1], bendLen, dir);
 
                     // normal = +U: thanh nằm trong mặt phẳng (W, V), hướng phân bố (normal) là +U (bề rộng dầm).
-                    Rebar rb = CreateStandard(doc, beam, layer.Bar, sec.U, curves);
+                    Rebar rb = CreateStandard(doc, run.Host, layer.Bar, sec.U, curves);
+                    if (rb == null && bendLen > 0)
+                    {
+                        // Một số mô hình không tạo được shape có 2 móc -> thử thanh thẳng.
+                        curves = BarCurves(sec, u0, pl.Vc, seg[0], seg[1], 0, dir);
+                        rb = CreateStandard(doc, run.Host, layer.Bar, sec.U, curves);
+                        if (rb != null)
+                        {
+                            warnings.Add(tag + ": " + name + " - không tạo được thanh bẻ neo, đã dùng thanh thẳng.");
+                        }
+                    }
                     if (rb == null)
                     {
                         error = name + ": Revit không tạo được thanh thép (thiếu Rebar Shape thanh thẳng?)";
@@ -592,56 +859,23 @@ namespace BeamRebarBasic
             return true;
         }
 
+        private static List<Curve> BarCurves(BeamSection sec, double u, double vc, double sA, double sB,
+            double bendLen, double dir)
+        {
+            var pts = new List<XYZ>(4);
+            if (bendLen > 1e-6) pts.Add(sec.P(u, vc + dir * bendLen, sA));
+            pts.Add(sec.P(u, vc, sA));
+            pts.Add(sec.P(u, vc, sB));
+            if (bendLen > 1e-6) pts.Add(sec.P(u, vc + dir * bendLen, sB));
+
+            var curves = new List<Curve>(pts.Count - 1);
+            for (int i = 0; i < pts.Count - 1; i++) curves.Add(Line.CreateBound(pts[i], pts[i + 1]));
+            return curves;
+        }
+
         // =====================================================================
         //  Thép đai chia vùng
         // =====================================================================
-        private static List<double> StirrupPositions(double arrayLen, double zoneLen, double sDense, double sMid)
-        {
-            const double eps = 1e-6;
-            var pos = new List<double>();
-            zoneLen = Math.Max(0, Math.Min(zoneLen, arrayLen * 0.5));
-
-            // Vùng gối trái + phải: bước ≤ sDense
-            AddRange(pos, 0.0, zoneLen, sDense);
-            AddRange(pos, arrayLen - zoneLen, arrayLen, sDense);
-
-            // Giữa nhịp: các thanh trung gian giữa 2 biên (biên đã có thanh của vùng gối), bước ≤ sMid
-            double left = zoneLen;
-            double right = arrayLen - zoneLen;
-            double gap = right - left;
-            if (gap > eps)
-            {
-                int n = (int)Math.Ceiling(gap / sMid - 1e-9);
-                if (n < 1) n = 1;
-                for (int i = 1; i < n; i++) pos.Add(left + gap * i / n);
-            }
-
-            pos.Sort();
-            var res = new List<double>(pos.Count);
-            for (int i = 0; i < pos.Count; i++)
-            {
-                if (res.Count == 0 || pos[i] - res[res.Count - 1] > 1e-5) res.Add(pos[i]);
-            }
-            if (res.Count == 0 || Math.Abs(res[res.Count - 1] - arrayLen) > 1e-5) res.Add(arrayLen);
-            return res;
-        }
-
-        /// <summary>Thêm các vị trí từ a đến b (bao gồm cả hai đầu) với bước đều ≤ s.</summary>
-        private static void AddRange(List<double> pos, double a, double b, double s)
-        {
-            if (b < a) return;
-            double len = b - a;
-            if (len < 1e-6)
-            {
-                pos.Add(a);
-                return;
-            }
-            if (s <= 1e-6) s = len;
-            int n = (int)Math.Ceiling(len / s - 1e-9);
-            if (n < 1) n = 1;
-            for (int i = 0; i <= n; i++) pos.Add(a + len * i / n);
-        }
-
         private static bool CreateStirrupSets(
             Document doc, Element beam, BeamSection sec, double inset,
             double uS0, double uS1, double vS0, double vS1, double arrayLen,
@@ -649,7 +883,7 @@ namespace BeamRebarBasic
             List<View3D> views, List<ElementId> created, out string error)
         {
             error = null;
-            List<double> pos = StirrupPositions(arrayLen, zoneLen, sDense, sMid);
+            List<double> pos = RebarLayout.StirrupPositions(arrayLen, zoneLen, sDense, sMid);
             if (pos.Count == 0)
             {
                 error = "không tính được vị trí thép đai";
@@ -865,7 +1099,7 @@ namespace BeamRebarBasic
             return Mm(mm);
         }
 
-        private static double ResolveCover(Element beam, RebarOptions opt)
+        internal static double ResolveCover(Element beam, RebarOptions opt)
         {
             if (opt.AutoCover)
             {
